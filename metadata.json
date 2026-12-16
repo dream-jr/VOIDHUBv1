@@ -1,0 +1,6 @@
+{
+  "name": "VOIDHUB",
+  "description": "VOIDHUB — Roblox Lua Script Management Platform. Your Scripts. Your Space. Your Control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

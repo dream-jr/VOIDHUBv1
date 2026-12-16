@@ -1,0 +1,157 @@
+export type PageId =
+  | 'dashboard'
+  | 'scripts'
+  | 'favorites'
+  | 'editor'
+  | 'vault'
+  | 'shared'
+  | 'history'
+  | 'profile'
+  | 'settings';
+
+export type ScriptCategory =
+  | 'Utility'
+  | 'Combat'
+  | 'UI Library'
+  | 'Admin'
+  | 'Movement'
+  | 'Farming'
+  | 'Visuals'
+  | 'Network';
+
+export type ThemeId =
+  | 'obsidian-violet'
+  | 'midnight-amethyst'
+  | 'eclipse-noir'
+  | 'amethyst-mist';
+
+export type EditorEngine = 'monaco' | 'touch';
+
+export type SharePermission = 'read' | 'fork' | 'edit';
+export type ShareType = 'direct_user' | 'public_link';
+
+export interface LuaScript {
+  id: string;
+  ownerId?: string | null;
+  title: string;
+  description: string;
+  gameName: string;
+  category: ScriptCategory;
+  tags: string[];
+  code: string;
+  isFavorite: boolean;
+  isVault: boolean;
+  isPublic: boolean;
+  allowFork?: boolean;
+  shareSlug: string;
+  authorName?: string | null;
+  sharedPermission?: SharePermission | null;
+  createdAt: string;
+  updatedAt: string;
+  syncedAt?: string | null;
+}
+
+export interface ScriptVersion {
+  id: string;
+  scriptId: string;
+  userId?: string | null;
+  createdBy?: string | null;
+  versionNumber: number;
+  code: string;
+  note: string;
+  createdAt: string;
+  lineCount: number;
+}
+
+export interface VoidHubSettings {
+  theme: ThemeId;
+  editorEngine: EditorEngine;
+  fontSize: number;
+  tabSize: number;
+  wordWrap: boolean;
+  minimap: boolean;
+  autoSnapshot: boolean;
+}
+
+export interface LocalProfile {
+  displayName: string;
+  handle: string;
+  bio: string;
+  avatarUrl: string;
+}
+
+export interface CloudProfile {
+  id: string;
+  username: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  bio: string;
+  preferredTheme: ThemeId;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScriptShare {
+  id: string;
+  scriptId: string;
+  ownerId: string;
+  shareType: ShareType;
+  sharedWithUserId: string | null;
+  shareToken: string | null;
+  permission: SharePermission;
+  isActive: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudNotification {
+  id: string;
+  userId: string;
+  actorId: string | null;
+  scriptId: string | null;
+  type: 'script_shared' | 'script_forked' | 'system';
+  title: string;
+  body: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface TokenResolvedScript {
+  id: string;
+  title: string;
+  description: string;
+  gameName: string;
+  category: ScriptCategory;
+  tags: string[];
+  code: string;
+  authorName: string;
+  sharePermission: 'read' | 'fork';
+  allowFork: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BackupPayload {
+  app: 'VOIDHUB';
+  schemaVersion: 1;
+  exportedAt: string;
+  scripts: LuaScript[];
+  versions: ScriptVersion[];
+  settings?: VoidHubSettings;
+  profile?: LocalProfile;
+}
+
+export interface SyncResult {
+  pushed: number;
+  pulled: number;
+  mergedScripts: LuaScript[];
+  mergedVersions: ScriptVersion[];
+  syncedAt: string;
+}
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  tone: 'info' | 'success' | 'error';
+}
