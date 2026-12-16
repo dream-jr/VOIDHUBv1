@@ -16,6 +16,7 @@ import type {
   ScriptShare,
   ScriptVersion,
   ToastMessage,
+  UserProgression,
   VoidHubSettings,
 } from './types/voidhub';
 import {
@@ -38,11 +39,20 @@ import {
   verifyVaultPasscode,
 } from './utils/storage';
 import {
+  evaluateLocalProgression,
+  getLevelTitle,
+  loadLocalNotifications,
+  saveLocalNotifications,
+  setLocalShowcaseBadges,
+} from './lib/progression';
+import {
   captureAuthRedirectSnapshot,
+  claimDailyLoginStreakRpc,
   createCloudVersion,
   deleteCloudScript,
   deleteCloudVersion,
   deleteNotificationRow,
+  fetchCloudProgression,
   fetchNotifications,
   fetchOwnerShares,
   fetchPublicScriptBySlug,
@@ -60,7 +70,9 @@ import {
   saveCloudScript,
   saveUserProfile,
   setCloudFavorite,
+  setProfileShowcaseBadgesRpc,
   supabase,
+  syncUserProgressionRpc,
   syncWithSupabase,
 } from './lib/supabase';
 import { Layout } from './components/Layout';
@@ -72,6 +84,7 @@ import { EditorPage } from './pages/EditorPage';
 import { VaultPage } from './pages/VaultPage';
 import { SharedPage } from './pages/SharedPage';
 import { HistoryPage } from './pages/HistoryPage';
+import { AchievementsPage } from './pages/AchievementsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -89,6 +102,9 @@ interface ResolvedPublicShare {
 
 export default function App() {
   const initial = useRef(loadInitialWorkspace()).current;
+  const initialLocalProg = useRef(
+    evaluateLocalProgression(initial.profile, initial.scripts, { claimDailyStreak: true })
+  ).current;
   const authRedirectSnapshot = useRef(captureAuthRedirectSnapshot()).current;
 
   const [scripts, setScripts] = useState<LuaScript[]>(initial.scripts);
@@ -102,7 +118,13 @@ export default function App() {
     () => new Set(initial.scripts.filter((s) => s.isFavorite).map((s) => s.id))
   );
   const [ownerShares, setOwnerShares] = useState<ScriptShare[]>([]);
-  const [notifications, setNotifications] = useState<CloudNotification[]>([]);
+  const [notifications, setNotifications] = useState<CloudNotification[]>(() =>
+    loadLocalNotifications()
+  );
+  const [progression, setProgression] = useState<UserProgression>(initialLocalProg.progression);
+  const [progressionLoading, setProgressionLoading] = useState(false);
+  const [progressionError, setProgressionError] = useState<string | null>(null);
+  const [migrationPending, setMigrationPending] = useState(false);
 
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [activeScriptId, setActiveScriptId] = useState<string | null>(
@@ -133,9 +155,14 @@ export default function App() {
   const scriptsRef = useRef(scripts);
   const versionsRef = useRef(versions);
   const profileRef = useRef(profile);
+  const cloudUserRef = useRef<User | null>(cloudUser);
+  const progressionLevelRef = useRef(progression.level);
+  const claimedCloudStreakUserRef = useRef<string | null>(null);
   scriptsRef.current = scripts;
   versionsRef.current = versions;
   profileRef.current = profile;
+  cloudUserRef.current = cloudUser;
+  progressionLevelRef.current = progression.level;
 
   const pushToast = useCallback((title: string, tone: ToastMessage['tone'] = 'info') => {
     const id = createId('toast');
@@ -169,15 +196,183 @@ export default function App() {
     saveProfileToLocal(profile);
   }, [profile]);
 
+  // Evaluate offline progression cleanly whenever local profile or scripts change while signed out (or pre-migration)
+  useEffect(() => {
+    if (cloudUser && isSupabaseConfigured && !migrationPending) return;
+    const res = evaluateLocalProgression(profile, scripts);
+    setProgression(res.progression);
+
+    if (res.newlyUnlocked.length > 0) {
+      for (const ach of res.newlyUnlocked) {
+        pushToast(`Achievement Unlocked: ${ach.name} (+${ach.xpReward} XP)`, 'success');
+      }
+    }
+    if (res.newNotifications.length > 0) {
+      setNotifications((prev) => {
+        const seen = new Set(prev.map((n) => n.id));
+        const merged = [
+          ...res.newNotifications.filter((n) => !seen.has(n.id)),
+          ...prev,
+        ].slice(0, 50);
+        saveLocalNotifications(merged);
+        return merged;
+      });
+    }
+  }, [cloudUser, migrationPending, profile, scripts, pushToast]);
+
+  const refreshCloudProgression = useCallback(
+    async (userId: string, options?: { claimDaily?: boolean; sync?: boolean }) => {
+      if (!isSupabaseConfigured) return;
+      setProgressionLoading(true);
+      setProgressionError(null);
+
+      try {
+        const prevLevel = progressionLevelRef.current;
+        let newlyUnlockedIds: string[] = [];
+
+        if (options?.claimDaily && claimedCloudStreakUserRef.current !== userId) {
+          claimedCloudStreakUserRef.current = userId;
+          try {
+            const streakRes = await claimDailyLoginStreakRpc();
+            newlyUnlockedIds = [...newlyUnlockedIds, ...streakRes.newlyUnlocked];
+            if (streakRes.dailyXpAwarded) {
+              pushToast(
+                `+10 XP · ${streakRes.currentStreak}-day login streak`,
+                'success'
+              );
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (
+              msg.includes('does not exist') ||
+              msg.includes('PGRST202') ||
+              msg.includes('42883') ||
+              msg.includes('42P01')
+            ) {
+              setMigrationPending(true);
+            }
+          }
+        } else if (options?.sync) {
+          try {
+            const syncRes = await syncUserProgressionRpc();
+            newlyUnlockedIds = [...newlyUnlockedIds, ...syncRes.newlyUnlocked];
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (
+              msg.includes('does not exist') ||
+              msg.includes('PGRST202') ||
+              msg.includes('42883') ||
+              msg.includes('42P01')
+            ) {
+              setMigrationPending(true);
+            }
+          }
+        }
+
+        const [progRes, notifRes] = await Promise.allSettled([
+          fetchCloudProgression(userId),
+          fetchNotifications(userId),
+        ]);
+
+        if (progRes.status === 'fulfilled') {
+          if (progRes.value.migrationPending) {
+            setMigrationPending(true);
+            const fallback = evaluateLocalProgression(profileRef.current, scriptsRef.current);
+            setProgression(fallback.progression);
+          } else {
+            setMigrationPending(false);
+            const nextProg = progRes.value.progression;
+            setProgression(nextProg);
+
+            if (newlyUnlockedIds.length > 0) {
+              const defMap = new Map(nextProg.achievements.map((a) => [a.id, a]));
+              for (const id of Array.from(new Set(newlyUnlockedIds))) {
+                const def = defMap.get(id);
+                if (def) {
+                  pushToast(`Achievement Unlocked: ${def.name} (+${def.xpReward} XP)`, 'success');
+                }
+              }
+            }
+            if (nextProg.level > prevLevel && prevLevel >= 1) {
+              pushToast(
+                `Level Up! Reached Level ${nextProg.level} · ${getLevelTitle(nextProg.level)}`,
+                'success'
+              );
+            }
+          }
+        } else {
+          setProgressionError(
+            progRes.reason instanceof Error ? progRes.reason.message : 'Failed to load achievements'
+          );
+        }
+
+        if (notifRes.status === 'fulfilled') {
+          setNotifications(notifRes.value);
+        }
+      } finally {
+        setProgressionLoading(false);
+      }
+    },
+    [pushToast]
+  );
+
+  const refreshProgressionAfterAction = useCallback(async () => {
+    const user = cloudUserRef.current;
+    if (!user || !isSupabaseConfigured) return;
+    await refreshCloudProgression(user.id, { sync: true });
+  }, [refreshCloudProgression]);
+
+  const handleToggleShowcase = useCallback(
+    async (achievementId: string) => {
+      const unlockedSet = new Set(progression.unlockedAchievements.map((u) => u.achievementId));
+      if (!unlockedSet.has(achievementId)) {
+        pushToast('Unlock this achievement before showcasing it', 'info');
+        return;
+      }
+
+      const current = progression.showcaseIds;
+      const exists = current.includes(achievementId);
+      if (!exists && current.length >= 5) {
+        pushToast('Showcase limit reached (max 5 badges). Unpin one first.', 'info');
+        return;
+      }
+
+      const nextIds = exists
+        ? current.filter((id) => id !== achievementId)
+        : [...current, achievementId];
+
+      if (cloudUser && isSupabaseConfigured && !migrationPending) {
+        try {
+          const savedIds = await setProfileShowcaseBadgesRpc(nextIds);
+          setProgression((prev) => ({ ...prev, showcaseIds: savedIds }));
+          setProfile((prev) => ({ ...prev, showcaseAchievementIds: savedIds }));
+          pushToast(exists ? 'Badge removed from showcase' : 'Badge pinned to profile showcase', 'success');
+        } catch (err) {
+          pushToast(
+            err instanceof Error ? err.message : 'Failed to update showcase badges',
+            'error'
+          );
+        }
+      } else {
+        const savedIds = setLocalShowcaseBadges(nextIds);
+        setProgression((prev) => ({ ...prev, showcaseIds: savedIds }));
+        setProfile((prev) => ({ ...prev, showcaseAchievementIds: savedIds }));
+        pushToast(exists ? 'Badge removed from showcase' : 'Badge pinned to profile showcase', 'success');
+      }
+    },
+    [cloudUser, migrationPending, progression.showcaseIds, progression.unlockedAchievements, pushToast]
+  );
+
   const refreshOwnerShares = useCallback(async () => {
     if (!cloudUser || !isSupabaseConfigured) return;
     try {
       const shares = await fetchOwnerShares(cloudUser.id);
       setOwnerShares(shares);
+      refreshCloudProgression(cloudUser.id, { sync: true });
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to refresh shares', 'error');
     }
-  }, [cloudUser, pushToast]);
+  }, [cloudUser, pushToast, refreshCloudProgression]);
 
   const hydrateCloudWorkspace = useCallback(
     async (user: User, silent = false) => {
@@ -216,6 +411,7 @@ export default function App() {
             handle: cp.username || prev.handle,
             bio: cp.bio ?? prev.bio,
             avatarUrl: cp.avatarUrl || prev.avatarUrl,
+            showcaseAchievementIds: cp.showcaseAchievementIds ?? prev.showcaseAchievementIds,
           }));
           setSettings((prev) => ({
             ...prev,
@@ -265,6 +461,8 @@ export default function App() {
           setNotifications(notifRes.value);
         }
 
+        await refreshCloudProgression(user.id, { claimDaily: true, sync: true });
+
         if (errors.length > 0) {
           const msg = errors[0];
           setCloudError(msg);
@@ -274,7 +472,7 @@ export default function App() {
         setSyncing(false);
       }
     },
-    [pushToast]
+    [pushToast, refreshCloudProgression]
   );
 
   // Supabase Auth session listener & email confirmation callback handler
@@ -342,9 +540,12 @@ export default function App() {
         hydrateCloudWorkspace(nextUser, true);
       } else if (event === 'SIGNED_OUT') {
         handledBootUserId = null;
+        claimedCloudStreakUserRef.current = null;
         setSharedWithMe([]);
         setOwnerShares([]);
-        setNotifications([]);
+        setMigrationPending(false);
+        setNotifications(loadLocalNotifications());
+        setProgression(evaluateLocalProgression(profileRef.current, scriptsRef.current).progression);
         setCloudError(null);
       }
     });
@@ -531,6 +732,7 @@ export default function App() {
           if (saved.isFavorite) {
             await setCloudFavorite(cloudUser.id, saved.id, true, true);
           }
+          refreshProgressionAfterAction();
         })
         .catch((err) => {
           pushToast(
@@ -628,6 +830,9 @@ export default function App() {
           } else {
             setScripts((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
           }
+          if (patch.isPublic !== undefined || patch.isVault !== undefined) {
+            refreshProgressionAfterAction();
+          }
         })
         .catch((err) => {
           pushToast(
@@ -659,6 +864,7 @@ export default function App() {
     if (cloudUser && isSupabaseConfigured) {
       try {
         await setCloudFavorite(cloudUser.id, script.id, nextFav, isOwned);
+        refreshProgressionAfterAction();
       } catch (err) {
         pushToast(
           err instanceof Error ? err.message : 'Could not update favorite in Supabase',
@@ -801,7 +1007,11 @@ export default function App() {
 
   // Notifications handlers
   const handleMarkNotificationRead = async (id: string) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    setNotifications((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, isRead: true } : n));
+      if (!cloudUser) saveLocalNotifications(next);
+      return next;
+    });
     if (cloudUser && isSupabaseConfigured) {
       try {
         await markNotificationRead(id, true);
@@ -812,9 +1022,12 @@ export default function App() {
   };
 
   const handleMarkAllNotificationsRead = async () => {
-    if (!cloudUser) return;
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    if (isSupabaseConfigured) {
+    setNotifications((prev) => {
+      const next = prev.map((n) => ({ ...n, isRead: true }));
+      if (!cloudUser) saveLocalNotifications(next);
+      return next;
+    });
+    if (cloudUser && isSupabaseConfigured) {
       try {
         await markAllNotificationsRead(cloudUser.id);
       } catch (err) {
@@ -824,7 +1037,11 @@ export default function App() {
   };
 
   const handleDeleteNotification = async (id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    setNotifications((prev) => {
+      const next = prev.filter((n) => n.id !== id);
+      if (!cloudUser) saveLocalNotifications(next);
+      return next;
+    });
     if (cloudUser && isSupabaseConfigured) {
       try {
         await deleteNotificationRow(id);
@@ -912,6 +1129,7 @@ export default function App() {
     vault: scripts.filter((s) => s.isVault).length,
     shared: scripts.filter((s) => s.isPublic && !s.isVault).length + sharedWithMe.length,
     history: versions.length,
+    achievements: progression.unlockedAchievements.length,
   };
 
   return (
@@ -935,6 +1153,7 @@ export default function App() {
         onGlobalQueryChange={setGlobalQuery}
         counts={counts}
         profile={profile}
+        levelSummary={{ level: progression.level, title: progression.levelTitle }}
         cloudUserEmail={cloudUser?.email ?? null}
         notifications={notifications}
         onMarkNotificationRead={handleMarkNotificationRead}
@@ -1144,6 +1363,7 @@ export default function App() {
             favoriteIds={favoriteIds}
             cloudUserId={cloudUser?.id ?? null}
             cloudUserEmail={cloudUser?.email ?? null}
+            authorDisplayName={profile.displayName}
             onTogglePublic={(id) => {
               const target = scripts.find((s) => s.id === id);
               if (target) {
@@ -1203,11 +1423,42 @@ export default function App() {
           />
         )}
 
+        {activePage === 'achievements' && (
+          <AchievementsPage
+            progression={progression}
+            loading={progressionLoading}
+            error={progressionError}
+            migrationPending={migrationPending}
+            cloudUserId={cloudUser?.id ?? null}
+            onSyncProgression={async () => {
+              if (cloudUser && isSupabaseConfigured) {
+                await refreshCloudProgression(cloudUser.id, { claimDaily: true, sync: true });
+                pushToast('Progression synchronized', 'success');
+              } else {
+                const localRes = evaluateLocalProgression(profile, scripts, { claimDailyStreak: true });
+                setProgression(localRes.progression);
+                pushToast('Local progression checked', 'success');
+              }
+            }}
+            onToggleShowcase={handleToggleShowcase}
+            onRefreshProgression={async () => {
+              if (cloudUser && isSupabaseConfigured) {
+                await refreshCloudProgression(cloudUser.id, { sync: true });
+              }
+            }}
+            onToast={pushToast}
+          />
+        )}
+
         {activePage === 'profile' && (
           <ProfilePage
             profile={profile}
             preferredTheme={settings.theme}
             onUpdateProfile={setProfile}
+            onProfileSynced={refreshProgressionAfterAction}
+            progression={progression}
+            onToggleShowcase={handleToggleShowcase}
+            onNavigate={setActivePage}
             cloudUser={cloudUser}
             scripts={scripts}
             notifications={notifications}

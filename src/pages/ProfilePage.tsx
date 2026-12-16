@@ -1,24 +1,39 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
+  ArrowRight,
+  Award,
   Bell,
   Check,
   CheckCheck,
   Cloud,
   CloudOff,
   Copy,
+  Flame,
   LogIn,
   LogOut,
   Mail,
   RefreshCw,
   Save,
   ShieldAlert,
+  Sparkles,
   Trash2,
+  Trophy,
   UserPlus,
   Wifi,
 } from 'lucide-react';
-import type { CloudNotification, LocalProfile, LuaScript, ThemeId } from '../types/voidhub';
+import type {
+  AchievementDefinition,
+  CloudNotification,
+  LocalProfile,
+  LuaScript,
+  PageId,
+  ThemeId,
+  UserProgression,
+} from '../types/voidhub';
+import { getLevelProgress } from '../lib/progression';
+import { AchievementIcon } from '../components/AchievementIcon';
 import {
   isSupabaseConfigured,
   resendConfirmationEmail,
@@ -34,6 +49,10 @@ interface ProfilePageProps {
   profile: LocalProfile;
   preferredTheme: ThemeId;
   onUpdateProfile: (next: LocalProfile) => void;
+  onProfileSynced?: () => void;
+  progression: UserProgression;
+  onToggleShowcase: (achievementId: string) => Promise<void>;
+  onNavigate: (page: PageId) => void;
   cloudUser: User | null;
   scripts: LuaScript[];
   notifications: CloudNotification[];
@@ -51,6 +70,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   profile,
   preferredTheme,
   onUpdateProfile,
+  onProfileSynced,
+  progression,
+  onToggleShowcase,
+  onNavigate,
   cloudUser,
   scripts,
   notifications,
@@ -89,6 +112,27 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const localOnlyCount = ownedScripts.length - syncedCount;
   const unreadNotifs = notifications.filter((n) => !n.isRead).length;
 
+  const levelInfo = useMemo(() => getLevelProgress(progression.totalXp), [progression.totalXp]);
+
+  const unlockedBadges = useMemo(() => {
+    const defMap = new Map(progression.achievements.map((a) => [a.id, a]));
+    return [...progression.unlockedAchievements]
+      .sort((a, b) => new Date(b.unlockedAt).getTime() - new Date(a.unlockedAt).getTime())
+      .map((ua) => {
+        const achievement = defMap.get(ua.achievementId);
+        return achievement ? { achievement, unlockedAt: ua.unlockedAt } : null;
+      })
+      .filter((x): x is { achievement: AchievementDefinition; unlockedAt: string } => x !== null);
+  }, [progression.achievements, progression.unlockedAchievements]);
+
+  const showcaseBadges = useMemo(() => {
+    const unlockedMap = new Map(unlockedBadges.map((u) => [u.achievement.id, u.achievement]));
+    return progression.showcaseIds
+      .map((id) => unlockedMap.get(id))
+      .filter((a): a is AchievementDefinition => Boolean(a))
+      .slice(0, 5);
+  }, [progression.showcaseIds, unlockedBadges]);
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedHandle = handle.trim().replace(/^@/, '') || 'void_scripter';
@@ -115,6 +159,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           handle: saved.username || cleanedHandle,
           bio: saved.bio,
         });
+        onProfileSynced?.();
         onToast('Profile saved to Supabase & LocalStorage', 'success');
       } catch (err) {
         onUpdateProfile(updated);
@@ -228,13 +273,63 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               className="h-16 w-16 rounded-2xl border border-[var(--vh-border-strong)] object-cover"
             />
             <div className="min-w-0 flex-1">
-              <h2 className="truncate font-display text-lg font-semibold text-[var(--vh-text)]">
-                {profile.displayName}
-              </h2>
-              <p className="font-mono text-xs text-violet-300">@{profile.handle}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate font-display text-lg font-semibold text-[var(--vh-text)]">
+                  {profile.displayName}
+                </h2>
+                <span className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-200">
+                  Lv.{levelInfo.level}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-violet-300">
+                  {levelInfo.title}
+                </span>
+              </div>
+              <p className="mt-0.5 font-mono text-xs text-violet-300">@{profile.handle}</p>
               <p className="mt-1 truncate text-xs text-[var(--vh-text-muted)]">
                 {cloudUser ? `Authenticated: ${cloudUser.email}` : 'Offline LocalStorage Profile'}
               </p>
+            </div>
+          </div>
+
+          {/* XP & Rank Progress Strip */}
+          <div className="mt-4 rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-violet-400" />
+                <span className="font-semibold text-[var(--vh-text)]">
+                  Level {levelInfo.level} · {levelInfo.title}
+                </span>
+              </div>
+              <span className="font-mono font-semibold text-violet-300 tabular-nums">
+                {levelInfo.totalXp.toLocaleString()} XP
+              </span>
+            </div>
+
+            <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-violet-500 via-purple-400 to-fuchsia-400 transition-all duration-700"
+                style={{ width: `${Math.max(4, levelInfo.percent)}%` }}
+              />
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--vh-text-muted)]">
+              <span className="tabular-nums">
+                {levelInfo.percent}% to Lv.{levelInfo.level + 1} ({levelInfo.xpRemaining.toLocaleString()} XP needed)
+              </span>
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1 text-amber-300 tabular-nums">
+                  <Flame className="h-3 w-3" />
+                  {progression.streak.currentStreak}d streak
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('achievements')}
+                  className="inline-flex items-center gap-1 font-medium text-violet-300 hover:text-violet-200"
+                >
+                  Achievements
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -508,14 +603,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
           )}
 
-          {/* Notifications Inbox (when signed in) */}
-          {cloudUser && (
+          {/* Notifications Inbox (Cloud or Offline Progression) */}
+          {(cloudUser || notifications.length > 0) && (
             <div className="mt-6 border-t border-[var(--vh-border)] pt-5">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Bell className="h-4 w-4 text-violet-400" />
                   <h3 className="font-display text-sm font-semibold text-[var(--vh-text)]">
-                    Cloud Notifications ({unreadNotifs} unread)
+                    {cloudUser ? 'Cloud Notifications' : 'Activity Notifications'} ({unreadNotifs} unread)
                   </h3>
                 </div>
                 {unreadNotifs > 0 && (
@@ -580,6 +675,133 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           )}
         </section>
       </div>
+
+      {/* Achievement Showcase & Recently Unlocked Badges */}
+      <section className="glass-panel rounded-2xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--vh-border)] pb-4">
+          <div className="flex items-center gap-2.5">
+            <Award className="h-5 w-5 text-violet-400" />
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[var(--vh-text)]">
+                Achievement Showcase
+              </h2>
+              <p className="text-xs text-[var(--vh-text-muted)]">
+                Pin up to 5 unlocked badges to display on your developer profile ({showcaseBadges.length}/5 selected).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('achievements')}
+            className="flex items-center gap-1.5 rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--vh-text)] hover:border-[var(--vh-border-strong)]"
+          >
+            <Trophy className="h-3.5 w-3.5 text-violet-400" />
+            All Achievements ({unlockedBadges.length}/{progression.achievements.filter((a) => a.isActive).length})
+          </button>
+        </div>
+
+        {/* Pinned Showcase Slots */}
+        <div className="mt-5">
+          <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--vh-text-muted)]">
+            Pinned Showcase Badges
+          </h3>
+          {showcaseBadges.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[var(--vh-border)] p-5 text-center text-xs text-[var(--vh-text-muted)]">
+              {unlockedBadges.length === 0
+                ? 'Unlock achievements by completing your profile, publishing scripts, or maintaining a daily streak.'
+                : 'No badges pinned yet. Click "Pin to Showcase" on any unlocked badge below.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {showcaseBadges.map((badge) => (
+                <div
+                  key={badge.id}
+                  className="flex flex-col justify-between rounded-xl border border-violet-500/35 bg-gradient-to-br from-violet-950/35 via-[var(--vh-bg-elevated)] to-[var(--vh-bg-elevated)] p-3.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-500/15 text-violet-300">
+                      <AchievementIcon icon={badge.icon} className="h-5 w-5" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleShowcase(badge.id)}
+                      className="rounded-lg border border-[var(--vh-border)] px-2 py-0.5 text-[10px] font-medium text-[var(--vh-text-muted)] hover:bg-white/5 hover:text-[var(--vh-text)]"
+                    >
+                      Unpin
+                    </button>
+                  </div>
+                  <div className="mt-3">
+                    <div className="truncate font-display text-sm font-semibold text-[var(--vh-text)]">
+                      {badge.name}
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-[11px] text-violet-300">
+                      <span>{badge.category}</span>
+                      <span className="font-mono">+{badge.xpReward} XP</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Recently Unlocked Badges */}
+        <div className="mt-6 border-t border-[var(--vh-border)] pt-5">
+          <div className="mb-3 flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-violet-400" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--vh-text-muted)]">
+              Recently Unlocked Badges
+            </h3>
+          </div>
+
+          {unlockedBadges.length === 0 ? (
+            <p className="text-xs text-[var(--vh-text-muted)]">
+              No unlocked badges yet. Open the Achievements page to see what you can earn next.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {unlockedBadges.slice(0, 6).map(({ achievement, unlockedAt }) => {
+                const isPinned = progression.showcaseIds.includes(achievement.id);
+                return (
+                  <div
+                    key={achievement.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] p-3.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-500/30 bg-violet-500/15 text-violet-300">
+                        <AchievementIcon icon={achievement.icon} className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-display text-sm font-semibold text-[var(--vh-text)]">
+                          {achievement.name}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--vh-text-muted)]">
+                          <span className="font-mono text-violet-300">+{achievement.xpReward} XP</span>
+                          <span>·</span>
+                          <span>{formatRelativeTime(unlockedAt)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleShowcase(achievement.id)}
+                      className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        isPinned
+                          ? 'border-violet-500/45 bg-violet-500/20 text-violet-200'
+                          : 'border-[var(--vh-border)] text-[var(--vh-text-muted)] hover:border-[var(--vh-border-strong)] hover:text-[var(--vh-text)]'
+                      }`}
+                    >
+                      {isPinned ? 'Showcased' : 'Pin'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 };

@@ -5,6 +5,7 @@ export type PageId =
   | 'editor'
   | 'vault'
   | 'shared'
+  | 'achievements'
   | 'history'
   | 'profile'
   | 'settings';
@@ -78,6 +79,7 @@ export interface LocalProfile {
   handle: string;
   bio: string;
   avatarUrl: string;
+  showcaseAchievementIds?: string[];
 }
 
 export interface CloudProfile {
@@ -87,6 +89,8 @@ export interface CloudProfile {
   avatarUrl: string | null;
   bio: string;
   preferredTheme: ThemeId;
+  role: 'user' | 'admin';
+  showcaseAchievementIds: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -105,15 +109,106 @@ export interface ScriptShare {
   updatedAt: string;
 }
 
+export type NotificationType =
+  | 'script_shared'
+  | 'script_forked'
+  | 'system'
+  | 'achievement_unlocked'
+  | 'level_up'
+  | 'title_unlocked'
+  | 'script_comment';
+
 export interface CloudNotification {
   id: string;
   userId: string;
   actorId: string | null;
   scriptId: string | null;
-  type: 'script_shared' | 'script_forked' | 'system';
+  type: NotificationType;
   title: string;
   body: string;
   isRead: boolean;
+  createdAt: string;
+}
+
+export type AchievementCategory = 'Beginner' | 'Creator' | 'Community' | 'Dedication';
+
+export interface AchievementDefinition {
+  id: string;
+  name: string;
+  description: string;
+  category: AchievementCategory;
+  icon: string;
+  xpReward: number;
+  conditionType: string;
+  conditionTarget: number;
+  conditionLabel: string;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface UserAchievement {
+  id: string;
+  userId: string;
+  achievementId: string;
+  unlockedAt: string;
+}
+
+export interface XpTransaction {
+  id: string;
+  userId: string;
+  actionType: string;
+  xpAmount: number;
+  referenceKey: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface LoginStreak {
+  currentStreak: number;
+  longestStreak: number;
+  lastCheckinDate: string | null;
+}
+
+export interface ProgressionStats {
+  account_created: number;
+  profile_complete: number;
+  published_scripts: number;
+  favorites_received: number;
+  comments_received: number;
+  scripts_shared: number;
+  login_streak: number;
+}
+
+export interface UserProgression {
+  totalXp: number;
+  level: number;
+  levelTitle: string;
+  streak: LoginStreak;
+  stats: ProgressionStats;
+  achievements: AchievementDefinition[];
+  unlockedAchievements: UserAchievement[];
+  transactions: XpTransaction[];
+  showcaseIds: string[];
+  role: 'user' | 'admin';
+  source: 'cloud' | 'local';
+}
+
+export interface AdminAchievementStat {
+  achievementId: string;
+  name: string;
+  category: AchievementCategory;
+  isActive: boolean;
+  xpReward: number;
+  unlockCount: number;
+  totalUsers: number;
+}
+
+export interface ScriptComment {
+  id: string;
+  scriptId: string;
+  userId: string;
+  authorName: string;
+  body: string;
   createdAt: string;
 }
 

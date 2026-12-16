@@ -28,6 +28,7 @@ import {
 } from '../lib/supabase';
 import { encodeSharePayload, formatRelativeTime } from '../utils/storage';
 import { LuaCodePreview } from '../components/LuaCodePreview';
+import { ScriptCommentsPanel } from '../components/ScriptCommentsPanel';
 
 interface SharedPageProps {
   scripts: LuaScript[];
@@ -36,6 +37,7 @@ interface SharedPageProps {
   favoriteIds: Set<string>;
   cloudUserId: string | null;
   cloudUserEmail: string | null;
+  authorDisplayName: string;
   onTogglePublic: (scriptId: string) => void;
   onToggleAllowFork: (scriptId: string) => void;
   onToggleFavorite: (script: LuaScript) => void;
@@ -56,6 +58,7 @@ export const SharedPage: React.FC<SharedPageProps> = ({
   favoriteIds,
   cloudUserId,
   cloudUserEmail,
+  authorDisplayName,
   onTogglePublic,
   onToggleAllowFork,
   onToggleFavorite,
@@ -693,6 +696,13 @@ export const SharedPage: React.FC<SharedPageProps> = ({
                         <Download className="h-3.5 w-3.5" /> .lua
                       </button>
                     </div>
+                    <ScriptCommentsPanel
+                      scriptId={sh.id}
+                      scriptOwnerId={sh.ownerId}
+                      cloudUserId={cloudUserId}
+                      authorDisplayName={authorDisplayName}
+                      onToast={onToast}
+                    />
                   </article>
                 );
               })}
@@ -808,6 +818,13 @@ export const SharedPage: React.FC<SharedPageProps> = ({
                             <Download className="h-3.5 w-3.5" /> .lua
                           </button>
                         </div>
+                        <ScriptCommentsPanel
+                          scriptId={cs.id}
+                          scriptOwnerId={cs.ownerId}
+                          cloudUserId={cloudUserId}
+                          authorDisplayName={authorDisplayName}
+                          onToast={onToast}
+                        />
                       </article>
                     );
                   })}

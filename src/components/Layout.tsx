@@ -15,6 +15,7 @@ import {
   Settings,
   Star,
   Trash2,
+  Trophy,
   User,
   X,
 } from 'lucide-react';
@@ -39,7 +40,12 @@ interface LayoutProps {
     favorites: number;
     vault: number;
     shared: number;
+    achievements: number;
     history: number;
+  };
+  levelSummary: {
+    level: number;
+    title: string;
   };
   profile: LocalProfile;
   cloudUserEmail: string | null;
@@ -59,6 +65,7 @@ export const Layout: React.FC<LayoutProps> = ({
   globalQuery,
   onGlobalQueryChange,
   counts,
+  levelSummary,
   profile,
   cloudUserEmail,
   notifications,
@@ -94,6 +101,7 @@ export const Layout: React.FC<LayoutProps> = ({
     { id: 'editor', label: 'Script Editor', icon: Code2 },
     { id: 'vault', label: 'Private Vault', icon: Lock, count: counts.vault },
     { id: 'shared', label: 'Shared Scripts', icon: Globe, count: counts.shared },
+    { id: 'achievements', label: 'Achievements', icon: Trophy, count: counts.achievements },
     { id: 'history', label: 'Version History', icon: History, count: counts.history },
     { id: 'profile', label: 'User Profile', icon: User },
     { id: 'settings', label: 'Settings', icon: Settings },
@@ -165,8 +173,8 @@ export const Layout: React.FC<LayoutProps> = ({
               <div className="truncate text-sm font-medium text-[var(--vh-text)]">
                 {profile.displayName}
               </div>
-              <div className="truncate text-xs text-[var(--vh-text-muted)]">
-                {cloudUserEmail ? cloudUserEmail : 'Local Workspace'}
+              <div className="truncate text-xs text-violet-300">
+                Lv.{levelSummary.level} · {levelSummary.title}
               </div>
             </div>
           </button>
@@ -276,7 +284,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
           {/* Zone 3: Notifications + Primary Action */}
           <div className="flex shrink-0 items-center gap-2">
-            {cloudUserEmail && (
+            {(cloudUserEmail || notifications.length > 0) && (
               <div className="relative" ref={notifRef}>
                 <button
                   type="button"
@@ -313,7 +321,7 @@ export const Layout: React.FC<LayoutProps> = ({
                     <div className="mt-2 max-h-72 space-y-2 overflow-y-auto">
                       {notifications.length === 0 ? (
                         <p className="py-6 text-center text-xs text-[var(--vh-text-muted)]">
-                          No notifications yet. Shared script alerts will appear here.
+                          No notifications yet. Achievements, level-ups, and share alerts will appear here.
                         </p>
                       ) : (
                         notifications.map((n) => (
@@ -330,8 +338,15 @@ export const Layout: React.FC<LayoutProps> = ({
                                 type="button"
                                 onClick={() => {
                                   if (!n.isRead) onMarkNotificationRead(n.id);
-                                  if (n.type === 'script_shared') {
+                                  if (n.type === 'script_shared' || n.type === 'script_comment') {
                                     onNavigate('shared');
+                                    setNotifOpen(false);
+                                  } else if (
+                                    n.type === 'achievement_unlocked' ||
+                                    n.type === 'level_up' ||
+                                    n.type === 'title_unlocked'
+                                  ) {
+                                    onNavigate('achievements');
                                     setNotifOpen(false);
                                   }
                                 }}

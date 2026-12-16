@@ -1,16 +1,32 @@
 import type { Session, User } from '@supabase/supabase-js';
 import type {
+  AchievementCategory,
+  AchievementDefinition,
+  AdminAchievementStat,
   CloudNotification,
   CloudProfile,
+  LoginStreak,
   LuaScript,
+  NotificationType,
+  ProgressionStats,
   ScriptCategory,
+  ScriptComment,
   ScriptShare,
   ScriptVersion,
   SharePermission,
   SyncResult,
   ThemeId,
   TokenResolvedScript,
+  UserAchievement,
+  UserProgression,
+  XpTransaction,
 } from '../types/voidhub';
+import {
+  DEFAULT_ACHIEVEMENTS,
+  EMPTY_PROGRESSION_STATS,
+  computeLevelFromXp,
+  getLevelTitle,
+} from './progression';
 import { SCRIPT_CATEGORIES } from '../utils/storage';
 import {
   formatSupabaseError,
@@ -58,6 +74,8 @@ interface CloudProfileRow {
   avatar_url: string | null;
   bio: string;
   preferred_theme: string;
+  role?: string | null;
+  showcase_achievement_ids?: string[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -81,7 +99,7 @@ interface CloudNotificationRow {
   user_id: string;
   actor_id: string | null;
   script_id: string | null;
-  type: 'script_shared' | 'script_forked' | 'system';
+  type: NotificationType;
   title: string;
   body: string;
   is_read: boolean;
@@ -181,6 +199,10 @@ function rowToProfile(row: CloudProfileRow): CloudProfile {
     avatarUrl: row.avatar_url,
     bio: row.bio || '',
     preferredTheme: theme,
+    role: row.role === 'admin' ? 'admin' : 'user',
+    showcaseAchievementIds: Array.isArray(row.showcase_achievement_ids)
+      ? row.showcase_achievement_ids.slice(0, 5)
+      : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1199,18 +1221,380 @@ export async function syncWithSupabase(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Script Comments (public.script_comments)
+// ---------------------------------------------------------------------------
+
+interface CloudCommentRow {
+  id: string;
+  script_id: string;
+  user_id: string;
+  author_name: string;
+  body: string;
+  created_at: string;
+}
+
+function rowToComment(row: CloudCommentRow): ScriptComment {
+  return {
+    id: row.id,
+    scriptId: row.script_id,
+    userId: row.user_id,
+    authorName: row.author_name || 'VOIDHUB Scripter',
+    body: row.body,
+    createdAt: row.created_at,
+  };
+}
+
+export async function fetchScriptComments(scriptId: string): Promise<ScriptComment[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('script_comments')
+    .select('*')
+    .eq('script_id', scriptId)
+    .order('created_at', { ascending: false })
+    .limit(50);
+
+  if (error) {
+    const code = (error as { code?: string }).code || '';
+    if (code === '42P01' || code === 'PGRST205') return [];
+    throw new Error(formatSupabaseError(error, 'Failed to load comments.'));
+  }
+  return ((data || []) as CloudCommentRow[]).map(rowToComment);
+}
+
+export async function postScriptComment(
+  scriptId: string,
+  userId: string,
+  authorName: string,
+  body: string
+): Promise<ScriptComment> {
+  const client = requireSupabase();
+  const clean = body.trim();
+  if (!clean) throw new Error('Enter a comment before posting.');
+  if (clean.length > 800) throw new Error('Comment must be 800 characters or fewer.');
+
+  const { data, error } = await client
+    .from('script_comments')
+    .insert({
+      script_id: scriptId,
+      user_id: userId,
+      author_name: authorName.trim() || 'VOIDHUB Scripter',
+      body: clean,
+    })
+    .select('*')
+    .single();
+
+  if (error) throw new Error(formatSupabaseError(error, 'Unable to post comment.'));
+  return rowToComment(data as CloudCommentRow);
+}
+
+export async function deleteScriptComment(commentId: string): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.from('script_comments').delete().eq('id', commentId);
+  if (error) throw new Error(formatSupabaseError(error, 'Unable to delete comment.'));
+}
+
+// ---------------------------------------------------------------------------
+// XP, Levels, Streaks, Achievements & Admin Management
+// ---------------------------------------------------------------------------
+
+interface CloudAchievementRow {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  icon: string;
+  xp_reward: number;
+  condition_type: string;
+  condition_target: number;
+  condition_label: string;
+  is_active: boolean;
+  sort_order: number;
+}
+
+const VALID_ACH_CATEGORIES: AchievementCategory[] = [
+  'Beginner',
+  'Creator',
+  'Community',
+  'Dedication',
+];
+
+function rowToAchievement(row: CloudAchievementRow): AchievementDefinition {
+  const category = VALID_ACH_CATEGORIES.includes(row.category as AchievementCategory)
+    ? (row.category as AchievementCategory)
+    : 'Beginner';
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    category,
+    icon: row.icon || 'trophy',
+    xpReward: Number(row.xp_reward) || 0,
+    conditionType: row.condition_type || 'manual',
+    conditionTarget: Math.max(1, Number(row.condition_target) || 1),
+    conditionLabel: row.condition_label || row.description,
+    isActive: Boolean(row.is_active),
+    sortOrder: Number(row.sort_order) || 100,
+  };
+}
+
+export async function fetchCloudProgression(
+  userId: string
+): Promise<{ progression: UserProgression; migrationPending: boolean }> {
+  const client = requireSupabase();
+
+  const [xpRes, streakRes, catalogRes, unlockedRes, txRes, profileRes, statsRes] =
+    await Promise.all([
+      client.from('user_xp').select('*').eq('user_id', userId).maybeSingle(),
+      client.from('login_streaks').select('*').eq('user_id', userId).maybeSingle(),
+      client
+        .from('achievements')
+        .select('*')
+        .order('sort_order', { ascending: true }),
+      client
+        .from('user_achievements')
+        .select('*')
+        .eq('user_id', userId)
+        .order('unlocked_at', { ascending: false }),
+      client
+        .from('xp_transactions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(40),
+      client
+        .from('profiles')
+        .select('role, showcase_achievement_ids')
+        .eq('id', userId)
+        .maybeSingle(),
+      client.rpc('get_my_progression_stats'),
+    ]);
+
+  const firstMissing = [xpRes, streakRes, catalogRes, unlockedRes, txRes].find((r) => {
+    const code = (r.error as { code?: string } | null)?.code || '';
+    return code === '42P01' || code === 'PGRST205';
+  });
+
+  if (firstMissing) {
+    return {
+      migrationPending: true,
+      progression: {
+        totalXp: 0,
+        level: 1,
+        levelTitle: 'Beginner',
+        streak: { currentStreak: 0, longestStreak: 0, lastCheckinDate: null },
+        stats: EMPTY_PROGRESSION_STATS,
+        achievements: DEFAULT_ACHIEVEMENTS,
+        unlockedAchievements: [],
+        transactions: [],
+        showcaseIds: [],
+        role: 'user',
+        source: 'cloud',
+      },
+    };
+  }
+
+  if (xpRes.error) throw new Error(formatSupabaseError(xpRes.error, 'Failed to load XP state.'));
+  if (catalogRes.error)
+    throw new Error(formatSupabaseError(catalogRes.error, 'Failed to load achievements.'));
+
+  const totalXp = Number(xpRes.data?.total_xp ?? 0);
+  const level = Number(xpRes.data?.level ?? computeLevelFromXp(totalXp));
+  const levelTitle = String(xpRes.data?.level_title || getLevelTitle(level));
+
+  const streak: LoginStreak = {
+    currentStreak: Number(streakRes.data?.current_streak ?? 0),
+    longestStreak: Number(streakRes.data?.longest_streak ?? 0),
+    lastCheckinDate: (streakRes.data?.last_checkin_date as string | null) ?? null,
+  };
+
+  const achievements = ((catalogRes.data || []) as CloudAchievementRow[]).map(rowToAchievement);
+
+  const unlockedAchievements: UserAchievement[] = ((unlockedRes.data || []) as Array<{
+    id: string;
+    user_id: string;
+    achievement_id: string;
+    unlocked_at: string;
+  }>).map((u) => ({
+    id: u.id,
+    userId: u.user_id,
+    achievementId: u.achievement_id,
+    unlockedAt: u.unlocked_at,
+  }));
+
+  const transactions: XpTransaction[] = ((txRes.data || []) as Array<{
+    id: string;
+    user_id: string;
+    action_type: string;
+    xp_amount: number;
+    reference_key: string;
+    description: string;
+    created_at: string;
+  }>).map((t) => ({
+    id: t.id,
+    userId: t.user_id,
+    actionType: t.action_type,
+    xpAmount: Number(t.xp_amount) || 0,
+    referenceKey: t.reference_key,
+    description: t.description || '',
+    createdAt: t.created_at,
+  }));
+
+  const rawStats = (statsRes.data || {}) as Partial<ProgressionStats>;
+  const stats: ProgressionStats = {
+    account_created: Number(rawStats.account_created ?? 1),
+    profile_complete: Number(rawStats.profile_complete ?? 0),
+    published_scripts: Number(rawStats.published_scripts ?? 0),
+    favorites_received: Number(rawStats.favorites_received ?? 0),
+    comments_received: Number(rawStats.comments_received ?? 0),
+    scripts_shared: Number(rawStats.scripts_shared ?? 0),
+    login_streak: Number(rawStats.login_streak ?? streak.longestStreak),
+  };
+
+  const role = profileRes.data?.role === 'admin' ? 'admin' : 'user';
+  const showcaseIds = Array.isArray(profileRes.data?.showcase_achievement_ids)
+    ? (profileRes.data.showcase_achievement_ids as string[]).slice(0, 5)
+    : [];
+
+  return {
+    migrationPending: false,
+    progression: {
+      totalXp,
+      level,
+      levelTitle,
+      streak,
+      stats,
+      achievements: achievements.length > 0 ? achievements : DEFAULT_ACHIEVEMENTS,
+      unlockedAchievements,
+      transactions,
+      showcaseIds,
+      role,
+      source: 'cloud',
+    },
+  };
+}
+
+export async function claimDailyLoginStreakRpc(): Promise<{
+  currentStreak: number;
+  longestStreak: number;
+  dailyXpAwarded: boolean;
+  newlyUnlocked: string[];
+}> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('claim_daily_login_streak');
+  if (error) {
+    const code = (error as { code?: string }).code || '';
+    if (code === 'PGRST202' || code === '42883') {
+      return { currentStreak: 0, longestStreak: 0, dailyXpAwarded: false, newlyUnlocked: [] };
+    }
+    throw new Error(formatSupabaseError(error, 'Failed to record daily streak.'));
+  }
+  const d = (data || {}) as {
+    current_streak?: number;
+    longest_streak?: number;
+    daily_xp_awarded?: boolean;
+    newly_unlocked?: string[];
+  };
+  return {
+    currentStreak: Number(d.current_streak ?? 0),
+    longestStreak: Number(d.longest_streak ?? 0),
+    dailyXpAwarded: Boolean(d.daily_xp_awarded),
+    newlyUnlocked: Array.isArray(d.newly_unlocked) ? d.newly_unlocked : [],
+  };
+}
+
+export async function syncUserProgressionRpc(): Promise<{ newlyUnlocked: string[] }> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('sync_user_progression');
+  if (error) {
+    const code = (error as { code?: string }).code || '';
+    if (code === 'PGRST202' || code === '42883') {
+      return { newlyUnlocked: [] };
+    }
+    throw new Error(formatSupabaseError(error, 'Failed to sync user progression.'));
+  }
+  const d = (data || {}) as { newly_unlocked?: string[] };
+  return { newlyUnlocked: Array.isArray(d.newly_unlocked) ? d.newly_unlocked : [] };
+}
+
+export async function setProfileShowcaseBadgesRpc(ids: string[]): Promise<string[]> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('set_profile_showcase_badges', {
+    p_achievement_ids: ids.slice(0, 5),
+  });
+  if (error) throw new Error(formatSupabaseError(error, 'Failed to save showcase badges.'));
+  return Array.isArray(data) ? (data as string[]) : [];
+}
+
+export async function adminUpsertAchievementRpc(input: {
+  id: string;
+  name: string;
+  description: string;
+  category: AchievementCategory;
+  icon: string;
+  xpReward: number;
+  conditionType: string;
+  conditionTarget: number;
+  conditionLabel: string;
+  isActive: boolean;
+  sortOrder?: number;
+}): Promise<AchievementDefinition> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('admin_upsert_achievement', {
+    p_id: input.id,
+    p_name: input.name,
+    p_description: input.description,
+    p_category: input.category,
+    p_icon: input.icon,
+    p_xp_reward: input.xpReward,
+    p_condition_type: input.conditionType,
+    p_condition_target: input.conditionTarget,
+    p_condition_label: input.conditionLabel,
+    p_is_active: input.isActive,
+    p_sort_order: input.sortOrder ?? 150,
+  });
+
+  if (error) throw new Error(formatSupabaseError(error, 'Admin permission required to edit achievements.'));
+  return rowToAchievement(data as CloudAchievementRow);
+}
+
+export async function adminGetAchievementStatsRpc(): Promise<AdminAchievementStat[]> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('admin_get_achievement_stats');
+  if (error) throw new Error(formatSupabaseError(error, 'Unable to load achievement statistics.'));
+  return ((data || []) as Array<{
+    achievement_id: string;
+    name: string;
+    category: AchievementCategory;
+    is_active: boolean;
+    xp_reward: number;
+    unlock_count: number;
+    total_users: number;
+  }>).map((r) => ({
+    achievementId: r.achievement_id,
+    name: r.name,
+    category: r.category,
+    isActive: Boolean(r.is_active),
+    xpReward: Number(r.xp_reward) || 0,
+    unlockCount: Number(r.unlock_count) || 0,
+    totalUsers: Math.max(1, Number(r.total_users) || 1),
+  }));
+}
+
 export const SUPABASE_SCHEMA_SQL = `-- VOIDHUB PostgreSQL + Row Level Security Schema
--- Connected tables: profiles, scripts, script_versions, favorites, script_shares, notifications
--- Run the 3-part hardened VOIDHUB SQL migration in your Supabase SQL Editor.
+-- Connected tables: profiles, scripts, script_versions, favorites, script_shares, notifications,
+--   user_xp, achievements, user_achievements, xp_transactions, login_streaks, script_comments
+-- Run supabase_achievements_migration.sql after the base 3-part VOIDHUB SQL migration.
 
 -- Summary of active tables & RPCs used by the VOIDHUB client:
---   public.profiles
+--   public.profiles (with role & showcase_achievement_ids)
 --   public.scripts (with allow_fork & nullable share_slug)
 --   public.script_versions (with created_by & race-free version numbering)
---   public.favorites
---   public.script_shares (direct_user & secret public_link tokens)
---   public.notifications
---   public.get_script_by_share_token(p_token)
---   public.fork_shared_script(p_script_id, p_new_script_id, p_share_token)
---   public.fork_script_by_share_token(p_token, p_new_script_id)
+--   public.favorites (triggers server-side +5 XP & Popular Creator)
+--   public.script_shares (triggers Sharer achievement)
+--   public.script_comments (triggers server-side +5 XP, Community Member, Social Star)
+--   public.user_xp, public.achievements, public.user_achievements, public.xp_transactions, public.login_streaks
+--   public.notifications (supports achievement_unlocked, level_up, title_unlocked, script_comment)
+--   public.claim_daily_login_streak(), public.sync_user_progression(), public.set_profile_showcase_badges(text[])
+--   public.admin_upsert_achievement(...), public.admin_get_achievement_stats()
 `;
