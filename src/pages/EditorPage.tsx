@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
+  Bug,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -23,14 +25,18 @@ import {
   Save,
   Search,
   Sliders,
+  Sparkles,
   Star,
   Trash2,
   Undo2,
   Upload,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
+  AiActionType,
+  AiContextMode,
   EditorFontFamily,
   EditorThemeId,
   LuaScript,
@@ -47,6 +53,8 @@ import {
   isSupabaseConfigured,
 } from '../lib/supabase';
 import {
+  copyToClipboard,
+  createId,
   formatRelativeTime,
   loadEditorDraftsFromLocal,
   loadEditorTabsFromLocal,
@@ -65,6 +73,10 @@ import {
 } from '../components/LuaCodeEditor';
 import { EditorFileExplorer } from '../components/EditorFileExplorer';
 import { EditorVersionDrawer } from '../components/EditorVersionDrawer';
+import {
+  AiAssistantPanel,
+  type AiQuickTrigger,
+} from '../components/AiAssistantPanel';
 import { ConfirmModal } from '../components/Modals';
 
 type SaveStatus = 'saved' | 'saving' | 'unsaved' | 'failed';
@@ -167,6 +179,9 @@ export const EditorPage: React.FC<EditorPageProps> = ({
 
   const [explorerDesktopOpen, setExplorerDesktopOpen] = useState(true);
   const [explorerMobileOpen, setExplorerMobileOpen] = useState(false);
+  const [aiDesktopOpen, setAiDesktopOpen] = useState(false);
+  const [aiMobileOpen, setAiMobileOpen] = useState(false);
+  const [aiPendingTrigger, setAiPendingTrigger] = useState<AiQuickTrigger | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
@@ -881,6 +896,26 @@ export const EditorPage: React.FC<EditorPageProps> = ({
 
             <button
               type="button"
+              onClick={() => {
+                if (window.innerWidth < 1024) {
+                  setAiMobileOpen((v) => !v);
+                } else {
+                  setAiDesktopOpen((v) => !v);
+                }
+              }}
+              title="Toggle Personal AI Lua Assistant"
+              className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium whitespace-nowrap ${
+                aiDesktopOpen || aiMobileOpen
+                  ? 'border-violet-400 bg-[var(--vh-accent)]/25 text-violet-100'
+                  : 'border-[var(--vh-border)] text-[var(--vh-text)] hover:border-[var(--vh-border-strong)] hover:bg-white/5'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5 text-violet-400" />
+              <span>AI</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSettingsOpen((v) => !v)}
               title="Editor Settings"
               className={`flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium whitespace-nowrap ${
@@ -1539,6 +1574,47 @@ export const EditorPage: React.FC<EditorPageProps> = ({
             </div>
           )}
 
+          {/* Inline Selection AI Quick Bar (shown only when text is selected & AI enabled) */}
+          {cursor.selectionChars > 0 && settings.aiEnabled && (
+            <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs">
+              <span className="font-mono text-[11px] text-violet-300 tabular-nums">
+                {cursor.selectionChars} chars selected
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { label: 'Ask AI', action: 'chat' as AiActionType, icon: Bot },
+                    { label: 'Explain', action: 'explain' as AiActionType, icon: Sparkles },
+                    { label: 'Debug', action: 'find-bugs' as AiActionType, icon: Bug },
+                    { label: 'Improve', action: 'optimize' as AiActionType, icon: Zap },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.action}
+                      type="button"
+                      onClick={() => {
+                        const mode: AiContextMode = 'selection';
+                        setAiPendingTrigger({
+                          id: createId('trig'),
+                          action: item.action,
+                          contextMode: mode,
+                        });
+                        if (window.innerWidth < 1024) setAiMobileOpen(true);
+                        else setAiDesktopOpen(true);
+                      }}
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-violet-500/30 bg-violet-500/12 px-2.5 text-[11px] font-medium text-violet-100 hover:bg-violet-500/25 whitespace-nowrap"
+                    >
+                      <Icon className="h-3 w-3 text-violet-300" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* CodeMirror 6 Luau IDE Surface */}
           <LuaCodeEditor
             ref={editorRef}
@@ -1635,7 +1711,77 @@ export const EditorPage: React.FC<EditorPageProps> = ({
             </div>
           </footer>
         </div>
+
+        {/* Desktop Collapsible Personal AI Assistant Panel */}
+        {aiDesktopOpen && (
+          <div className="hidden w-[385px] shrink-0 xl:w-[420px] lg:block">
+            <div className="h-[660px]">
+              <AiAssistantPanel
+                scriptId={activeScript.id}
+                scriptTitle={title || activeScript.title}
+                currentCode={code}
+                hasSelection={cursor.selectionChars > 0}
+                selectionCharCount={cursor.selectionChars}
+                readOnly={isReadOnly}
+                settings={settings}
+                pendingTrigger={aiPendingTrigger}
+                onConsumeTrigger={() => setAiPendingTrigger(null)}
+                onGetSelectedCode={() => editorRef.current?.getSelectedText() || ''}
+                onInsertAtCursor={(snippet) => editorRef.current?.insertText(snippet)}
+                onReplaceSelection={(snippet) => editorRef.current?.replaceSelection(snippet)}
+                onReplaceDocument={(nextDoc) => editorRef.current?.replaceDocument(nextDoc)}
+                onCopyText={async (txt, label = 'Copied to clipboard') => {
+                  const ok = await copyToClipboard(txt);
+                  onToast(ok ? label : 'Unable to copy to clipboard', ok ? 'success' : 'error');
+                }}
+                onUpdateSettings={onUpdateSettings}
+                onToast={onToast}
+                onClose={() => setAiDesktopOpen(false)}
+              />
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Mobile Full-Width AI Assistant Drawer */}
+      {aiMobileOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs lg:hidden">
+          <div className="flex-1 sm:block" onClick={() => setAiMobileOpen(false)} />
+          <div className="h-full w-full max-w-full p-2 sm:max-w-md">
+            <AiAssistantPanel
+              scriptId={activeScript.id}
+              scriptTitle={title || activeScript.title}
+              currentCode={code}
+              hasSelection={cursor.selectionChars > 0}
+              selectionCharCount={cursor.selectionChars}
+              readOnly={isReadOnly}
+              settings={settings}
+              pendingTrigger={aiPendingTrigger}
+              onConsumeTrigger={() => setAiPendingTrigger(null)}
+              onGetSelectedCode={() => editorRef.current?.getSelectedText() || ''}
+              onInsertAtCursor={(snippet) => {
+                editorRef.current?.insertText(snippet);
+                setAiMobileOpen(false);
+              }}
+              onReplaceSelection={(snippet) => {
+                editorRef.current?.replaceSelection(snippet);
+                setAiMobileOpen(false);
+              }}
+              onReplaceDocument={(nextDoc) => {
+                editorRef.current?.replaceDocument(nextDoc);
+                setAiMobileOpen(false);
+              }}
+              onCopyText={async (txt, label = 'Copied to clipboard') => {
+                const ok = await copyToClipboard(txt);
+                onToast(ok ? label : 'Unable to copy to clipboard', ok ? 'success' : 'error');
+              }}
+              onUpdateSettings={onUpdateSettings}
+              onToast={onToast}
+              onClose={() => setAiMobileOpen(false)}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Save As Modal */}
       {saveAsOpen && (

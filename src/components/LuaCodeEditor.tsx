@@ -74,6 +74,14 @@ export interface CursorMetrics {
   selectionChars: number;
 }
 
+export interface SelectionRangeInfo {
+  from: number;
+  to: number;
+  lineStart: number;
+  lineEnd: number;
+  empty: boolean;
+}
+
 export interface LuaCodeEditorHandle {
   undo: () => void;
   redo: () => void;
@@ -82,6 +90,10 @@ export interface LuaCodeEditorHandle {
   openReplace: () => void;
   focus: () => void;
   insertText: (snippet: string) => void;
+  getSelectedText: () => string;
+  getSelectionRange: () => SelectionRangeInfo;
+  replaceSelection: (snippet: string) => void;
+  replaceDocument: (nextDoc: string) => void;
 }
 
 interface LuaCodeEditorProps {
@@ -224,6 +236,49 @@ export const LuaCodeEditor = forwardRef<LuaCodeEditorHandle, LuaCodeEditorProps>
         view.dispatch({
           changes: { from: sel.from, to: sel.to, insert: snippet },
           selection: { anchor: sel.from + snippet.length },
+        });
+        view.focus();
+      },
+      getSelectedText: () => {
+        const view = viewRef.current;
+        if (!view) return '';
+        const sel = view.state.selection.main;
+        if (sel.empty) return '';
+        return view.state.sliceDoc(sel.from, sel.to);
+      },
+      getSelectionRange: () => {
+        const view = viewRef.current;
+        if (!view) {
+          return { from: 0, to: 0, lineStart: 1, lineEnd: 1, empty: true };
+        }
+        const sel = view.state.selection.main;
+        const lineStart = view.state.doc.lineAt(sel.from).number;
+        const lineEnd = view.state.doc.lineAt(sel.to).number;
+        return {
+          from: sel.from,
+          to: sel.to,
+          lineStart,
+          lineEnd,
+          empty: sel.empty,
+        };
+      },
+      replaceSelection: (snippet: string) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const sel = view.state.selection.main;
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: snippet },
+          selection: { anchor: sel.from, head: sel.from + snippet.length },
+        });
+        view.focus();
+      },
+      replaceDocument: (nextDoc: string) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const len = view.state.doc.length;
+        view.dispatch({
+          changes: { from: 0, to: len, insert: nextDoc },
+          selection: { anchor: 0 },
         });
         view.focus();
       },

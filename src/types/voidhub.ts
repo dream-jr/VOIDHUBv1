@@ -41,6 +41,46 @@ export type EditorFontFamily =
   | 'cascadia-code'
   | 'system-mono';
 
+export type AiResponseStyle = 'short' | 'balanced' | 'detailed';
+export type AiContextMode = 'selection' | 'file' | 'none';
+export type AiActionType =
+  | 'chat'
+  | 'explain'
+  | 'explain-lines'
+  | 'find-bugs'
+  | 'fix'
+  | 'generate'
+  | 'optimize'
+  | 'convert';
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  action?: AiActionType;
+  contextMode?: AiContextMode;
+  contextSnippet?: string;
+  text: string;
+  createdAt: string;
+  error?: boolean;
+}
+
+export interface AiConversation {
+  id: string;
+  title: string;
+  scriptId: string | null;
+  scriptTitle: string | null;
+  updatedAt: string;
+  messages: AiChatMessage[];
+}
+
+export interface AiSavedNote {
+  id: string;
+  title: string;
+  scriptTitle: string | null;
+  content: string;
+  createdAt: string;
+}
+
 export type SharePermission = 'read' | 'fork' | 'edit';
 export type ShareType = 'direct_user' | 'public_link';
 
@@ -90,6 +130,10 @@ export interface VoidHubSettings {
   showLineNumbers: boolean;
   autoSave: boolean;
   autoSnapshot: boolean;
+  aiEnabled: boolean;
+  aiResponseStyle: AiResponseStyle;
+  aiIncludeExplanations: boolean;
+  aiSaveHistory: boolean;
 }
 
 export interface LocalProfile {

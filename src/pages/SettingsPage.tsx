@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Bot,
   Copy,
   Database,
   Download,
@@ -10,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  AiResponseStyle,
   EditorFontFamily,
   EditorThemeId,
   ThemeId,
@@ -28,6 +30,7 @@ interface SettingsPageProps {
   onTriggerImport: () => void;
   onResetStarters: () => void;
   onRequestClearAll: () => void;
+  onClearAiHistory: () => void;
   onCopyText: (text: string, label: string) => void;
 }
 
@@ -67,6 +70,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onTriggerImport,
   onResetStarters,
   onRequestClearAll,
+  onClearAiHistory,
   onCopyText,
 }) => {
   const storageBytes = getLocalStorageUsageBytes();
@@ -256,6 +260,82 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="checkbox"
               checked={settings.autoSnapshot}
               onChange={(e) => onUpdateSettings({ autoSnapshot: e.target.checked })}
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Personal AI Lua Assistant Settings */}
+      <section className="glass-panel rounded-2xl p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Bot className="h-5 w-5 text-violet-400" />
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[var(--vh-text)]">
+                Personal AI Lua Assistant
+              </h2>
+              <p className="text-xs text-[var(--vh-text-muted)]">
+                Private Roblox Studio coding assistant inside your editor. API credentials remain strictly server-side.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClearAiHistory}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-500/30 px-3.5 py-1.5 text-xs font-medium text-red-400 hover:bg-red-500/10"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear Conversation History
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
+            <span>Enable AI Assistant</span>
+            <input
+              type="checkbox"
+              checked={settings.aiEnabled}
+              onChange={(e) => onUpdateSettings({ aiEnabled: e.target.checked })}
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--vh-text-muted)]">
+              Response Style
+            </label>
+            <select
+              value={settings.aiResponseStyle}
+              onChange={(e) =>
+                onUpdateSettings({ aiResponseStyle: e.target.value as AiResponseStyle })
+              }
+              className="w-full rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--vh-text)] focus:border-[var(--vh-accent)] focus:outline-none"
+            >
+              <option value="short">Short (Concise bullets & code)</option>
+              <option value="balanced">Balanced (Default)</option>
+              <option value="detailed">Detailed (Step-by-step & Luau types)</option>
+            </select>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
+            <span>Include Code Explanations</span>
+            <input
+              type="checkbox"
+              checked={settings.aiIncludeExplanations}
+              onChange={(e) =>
+                onUpdateSettings({ aiIncludeExplanations: e.target.checked })
+              }
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
+            <span>Save Conversation History</span>
+            <input
+              type="checkbox"
+              checked={settings.aiSaveHistory}
+              onChange={(e) => onUpdateSettings({ aiSaveHistory: e.target.checked })}
               className="h-4 w-4 accent-violet-500"
             />
           </label>

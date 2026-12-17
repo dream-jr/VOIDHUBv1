@@ -1,6 +1,8 @@
 import defaultAvatarUrl from '../assets/images/voidhub_dev_avatar_1797429920274.jpg';
 import heroBackdropUrl from '../assets/images/voidhub_glass_backdrop_1797429920276.jpg';
 import type {
+  AiConversation,
+  AiSavedNote,
   BackupPayload,
   LocalProfile,
   LuaScript,
@@ -20,6 +22,8 @@ const KEYS = {
   EDITOR_TABS: 'voidhub_editor_tabs_v1',
   EDITOR_DRAFTS: 'voidhub_editor_drafts_v1',
   SCRIPT_FOLDERS: 'voidhub_script_folders_v1',
+  AI_CONVERSATIONS: 'voidhub_ai_conversations_v1',
+  AI_NOTES: 'voidhub_ai_notes_v1',
 };
 
 export const DEFAULT_AVATAR_URL = defaultAvatarUrl;
@@ -49,6 +53,10 @@ export const DEFAULT_SETTINGS: VoidHubSettings = {
   showLineNumbers: true,
   autoSave: true,
   autoSnapshot: true,
+  aiEnabled: true,
+  aiResponseStyle: 'balanced',
+  aiIncludeExplanations: true,
+  aiSaveHistory: true,
 };
 
 export const DEFAULT_PROFILE: LocalProfile = {
@@ -695,6 +703,54 @@ export function loadScriptFoldersFromLocal(): ScriptFolderState {
 export function saveScriptFoldersToLocal(state: ScriptFolderState): void {
   try {
     localStorage.setItem(KEYS.SCRIPT_FOLDERS, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadAiConversationsFromLocal(): AiConversation[] {
+  const parsed = safeParse<unknown>(localStorage.getItem(KEYS.AI_CONVERSATIONS), []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (c): c is AiConversation =>
+      Boolean(c) &&
+      typeof c === 'object' &&
+      typeof (c as AiConversation).id === 'string' &&
+      Array.isArray((c as AiConversation).messages)
+  );
+}
+
+export function saveAiConversationsToLocal(conversations: AiConversation[]): void {
+  try {
+    localStorage.setItem(KEYS.AI_CONVERSATIONS, JSON.stringify(conversations.slice(0, 25)));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function clearAiConversationsFromLocal(): void {
+  try {
+    localStorage.removeItem(KEYS.AI_CONVERSATIONS);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadAiNotesFromLocal(): AiSavedNote[] {
+  const parsed = safeParse<unknown>(localStorage.getItem(KEYS.AI_NOTES), []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (n): n is AiSavedNote =>
+      Boolean(n) &&
+      typeof n === 'object' &&
+      typeof (n as AiSavedNote).id === 'string' &&
+      typeof (n as AiSavedNote).content === 'string'
+  );
+}
+
+export function saveAiNotesToLocal(notes: AiSavedNote[]): void {
+  try {
+    localStorage.setItem(KEYS.AI_NOTES, JSON.stringify(notes.slice(0, 60)));
   } catch {
     // Ignore quota errors
   }

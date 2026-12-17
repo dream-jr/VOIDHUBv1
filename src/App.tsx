@@ -19,6 +19,7 @@ import type {
   VoidHubSettings,
 } from './types/voidhub';
 import {
+  clearAiConversationsFromLocal,
   clearVaultPasscode,
   copyToClipboard,
   createId,
@@ -1572,6 +1573,10 @@ export default function App() {
               pushToast('Starter Lua scripts restored', 'success');
             }}
             onRequestClearAll={() => setConfirmClearWorkspace(true)}
+            onClearAiHistory={() => {
+              clearAiConversationsFromLocal();
+              pushToast('AI conversation history cleared', 'info');
+            }}
             onCopyText={handleCopyText}
           />
         )}
