@@ -78,6 +78,9 @@ import {
 import { Layout } from './components/Layout';
 import { ConfirmModal, NewScriptModal } from './components/Modals';
 import { LuaCodePreview } from './components/LuaCodePreview';
+import { AudioWorkspaceProvider, useAudioWorkspace } from './contexts/AudioWorkspaceContext';
+import { FloatingMusicPlayer } from './components/FloatingMusicPlayer';
+import { ChillAmbientBackdrop } from './components/ChillAmbientBackdrop';
 import { DashboardPage } from './pages/DashboardPage';
 import { ScriptsLibraryPage } from './pages/ScriptsLibraryPage';
 import { EditorPage } from './pages/EditorPage';
@@ -85,8 +88,30 @@ import { VaultPage } from './pages/VaultPage';
 import { SharedPage } from './pages/SharedPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { AchievementsPage } from './pages/AchievementsPage';
+import { MusicPage } from './pages/MusicPage';
+import { ChillModePage } from './pages/ChillModePage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
+
+function GlobalAudioLayers({
+  activePage,
+  onNavigate,
+}: {
+  activePage: PageId;
+  onNavigate: (page: PageId) => void;
+}) {
+  const { chillState } = useAudioWorkspace();
+  return (
+    <>
+      <ChillAmbientBackdrop
+        scene={chillState.activeAmbience}
+        active={chillState.enabled && chillState.backdropAcrossApp && activePage !== 'chill'}
+        variant="global"
+      />
+      <FloatingMusicPlayer activePage={activePage} onNavigate={onNavigate} />
+    </>
+  );
+}
 
 interface ResolvedPublicShare {
   id?: string;
@@ -1163,7 +1188,7 @@ export default function App() {
   };
 
   return (
-    <>
+    <AudioWorkspaceProvider onToast={pushToast}>
       <input
         ref={fileInputRef}
         type="file"
@@ -1171,6 +1196,8 @@ export default function App() {
         onChange={handleImportFile}
         className="hidden"
       />
+
+      <GlobalAudioLayers activePage={activePage} onNavigate={setActivePage} />
 
       <Layout
         activePage={activePage}
@@ -1511,6 +1538,10 @@ export default function App() {
           />
         )}
 
+        {activePage === 'music' && <MusicPage onNavigate={setActivePage} />}
+
+        {activePage === 'chill' && <ChillModePage onNavigate={setActivePage} />}
+
         {activePage === 'profile' && (
           <ProfilePage
             profile={profile}
@@ -1726,6 +1757,6 @@ export default function App() {
           </div>
         </div>
       )}
-    </>
+    </AudioWorkspaceProvider>
   );
 }

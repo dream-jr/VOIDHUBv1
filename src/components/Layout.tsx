@@ -10,6 +10,8 @@ import {
   LayoutDashboard,
   Lock,
   Menu,
+  MoonStar,
+  Music2,
   Plus,
   Search,
   Settings,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { CloudNotification, LocalProfile, PageId, ToastMessage } from '../types/voidhub';
 import { DEFAULT_AVATAR_URL, formatRelativeTime } from '../utils/storage';
+import { useAudioWorkspace } from '../contexts/AudioWorkspaceContext';
 
 interface NavItem {
   id: PageId;
@@ -79,6 +82,7 @@ export const Layout: React.FC<LayoutProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
+  const { isPlaying: isMusicPlaying, chillState } = useAudioWorkspace();
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
@@ -103,6 +107,8 @@ export const Layout: React.FC<LayoutProps> = ({
     { id: 'shared', label: 'Shared Scripts', icon: Globe, count: counts.shared },
     { id: 'achievements', label: 'Achievements', icon: Trophy, count: counts.achievements },
     { id: 'history', label: 'Version History', icon: History, count: counts.history },
+    { id: 'music', label: 'Music Player', icon: Music2 },
+    { id: 'chill', label: 'Chill Mode', icon: MoonStar },
     { id: 'profile', label: 'User Profile', icon: User },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -115,7 +121,7 @@ export const Layout: React.FC<LayoutProps> = ({
   };
 
   return (
-    <div className="void-ambient-bg flex min-h-dvh w-full text-[var(--vh-text)]">
+    <div className="void-ambient-bg relative flex min-h-dvh w-full text-[var(--vh-text)]">
       {/* Desktop Sidebar */}
       <aside className="hidden w-[252px] shrink-0 flex-col border-r border-[var(--vh-border)] bg-[var(--vh-surface)] backdrop-blur-xl lg:flex">
         <div className="flex h-16 items-center gap-3 border-b border-[var(--vh-border)] px-5">
@@ -146,11 +152,15 @@ export const Layout: React.FC<LayoutProps> = ({
                   <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-violet-400' : ''}`} />
                   <span className="truncate">{item.label}</span>
                 </span>
-                {typeof item.count === 'number' && (
+                {typeof item.count === 'number' ? (
                   <span className="font-mono text-xs text-[var(--vh-text-subtle)] tabular-nums">
                     {item.count}
                   </span>
-                )}
+                ) : item.id === 'music' && isMusicPlaying ? (
+                  <span className="text-[11px] font-medium text-violet-300">Playing</span>
+                ) : item.id === 'chill' && chillState.enabled ? (
+                  <span className="text-[11px] font-medium text-violet-300">On</span>
+                ) : null}
               </button>
             );
           })}
@@ -219,11 +229,15 @@ export const Layout: React.FC<LayoutProps> = ({
                       <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-violet-400' : ''}`} />
                       <span>{item.label}</span>
                     </span>
-                    {typeof item.count === 'number' && (
+                    {typeof item.count === 'number' ? (
                       <span className="font-mono text-xs text-[var(--vh-text-subtle)] tabular-nums">
                         {item.count}
                       </span>
-                    )}
+                    ) : item.id === 'music' && isMusicPlaying ? (
+                      <span className="text-[11px] font-medium text-violet-300">Playing</span>
+                    ) : item.id === 'chill' && chillState.enabled ? (
+                      <span className="text-[11px] font-medium text-violet-300">On</span>
+                    ) : null}
                   </button>
                 );
               })}
@@ -233,7 +247,7 @@ export const Layout: React.FC<LayoutProps> = ({
       )}
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         {/* Top Bar Contract: 3 clean zones */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[var(--vh-border)] bg-[var(--vh-surface)] px-4 backdrop-blur-xl sm:h-16 sm:gap-6 sm:px-6">
           {/* Zone 1: Menu + Breadcrumb */}

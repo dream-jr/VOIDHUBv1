@@ -1,11 +1,19 @@
 import defaultAvatarUrl from '../assets/images/voidhub_dev_avatar_1797429920274.jpg';
 import heroBackdropUrl from '../assets/images/voidhub_glass_backdrop_1797429920276.jpg';
+import albumObsidianDriftUrl from '../assets/images/album_obsidian_drift_1797506824539.jpg';
+import albumAmethystNocturneUrl from '../assets/images/album_amethyst_nocturne_1797506825426.jpg';
+import albumMidnightCompilerUrl from '../assets/images/album_midnight_compiler_1797506825673.jpg';
+import albumVelvetHorizonUrl from '../assets/images/album_velvet_horizon_1797506826699.jpg';
 import type {
   AiConversation,
   AiSavedNote,
   BackupPayload,
+  ChillSoundId,
   LocalProfile,
   LuaScript,
+  MusicTrack,
+  PersistedChillState,
+  PersistedMusicState,
   ScriptCategory,
   ScriptVersion,
   VoidHubSettings,
@@ -24,10 +32,59 @@ const KEYS = {
   SCRIPT_FOLDERS: 'voidhub_script_folders_v1',
   AI_CONVERSATIONS: 'voidhub_ai_conversations_v1',
   AI_NOTES: 'voidhub_ai_notes_v1',
+  MUSIC_STATE: 'voidhub_music_state_v1',
+  CHILL_STATE: 'voidhub_chill_state_v1',
 };
 
 export const DEFAULT_AVATAR_URL = defaultAvatarUrl;
 export const HERO_BACKDROP_URL = heroBackdropUrl;
+export const BUILTIN_MUSIC_TRACKS: MusicTrack[] = [
+  {
+    id: 'builtin_obsidian_drift',
+    title: 'Obsidian Drift',
+    artist: 'VOIDHUB Sessions',
+    album: 'Nocturnal Lo-Fi Vol. I',
+    durationSeconds: 26,
+    artworkUrl: albumObsidianDriftUrl,
+    source: 'builtin',
+    presetId: 'obsidian-drift',
+    addedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_amethyst_nocturne',
+    title: 'Amethyst Nocturne',
+    artist: 'VOIDHUB Sessions',
+    album: 'Crystal Synthwave',
+    durationSeconds: 23,
+    artworkUrl: albumAmethystNocturneUrl,
+    source: 'builtin',
+    presetId: 'amethyst-nocturne',
+    addedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_midnight_compiler',
+    title: 'Midnight Compiler',
+    artist: 'VOIDHUB Sessions',
+    album: 'Deep Focus Rhodes',
+    durationSeconds: 28,
+    artworkUrl: albumMidnightCompilerUrl,
+    source: 'builtin',
+    presetId: 'midnight-compiler',
+    addedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_velvet_horizon',
+    title: 'Velvet Horizon',
+    artist: 'VOIDHUB Sessions',
+    album: 'Ambient Chillstep',
+    durationSeconds: 31,
+    artworkUrl: albumVelvetHorizonUrl,
+    source: 'builtin',
+    presetId: 'velvet-horizon',
+    addedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+export const CUSTOM_TRACK_ARTWORK_URL = albumObsidianDriftUrl;
 
 export const SCRIPT_CATEGORIES: ScriptCategory[] = [
   'Utility',
@@ -755,4 +812,125 @@ export function saveAiNotesToLocal(notes: AiSavedNote[]): void {
     // Ignore quota errors
   }
 }
+
+export const DEFAULT_MUSIC_STATE: PersistedMusicState = {
+  currentTrackId: BUILTIN_MUSIC_TRACKS[0].id,
+  currentTime: 0,
+  volume: 0.72,
+  muted: false,
+  shuffle: false,
+  repeat: 'all',
+  wasPlaying: false,
+  miniPlayerHidden: false,
+  customTracks: [],
+};
+
+export function loadMusicStateFromLocal(): PersistedMusicState {
+  const parsed = safeParse<Partial<PersistedMusicState>>(localStorage.getItem(KEYS.MUSIC_STATE), {});
+  const customTracks = Array.isArray(parsed.customTracks)
+    ? parsed.customTracks
+        .filter((t): t is MusicTrack => Boolean(t && typeof t.id === 'string' && typeof t.title === 'string'))
+        .map((t) => ({
+          ...t,
+          artworkUrl:
+            !t.artworkUrl || t.artworkUrl.startsWith('/src/assets/images/')
+              ? CUSTOM_TRACK_ARTWORK_URL
+              : t.artworkUrl,
+        }))
+    : [];
+
+  return {
+    currentTrackId:
+      typeof parsed.currentTrackId === 'string' && parsed.currentTrackId
+        ? parsed.currentTrackId
+        : DEFAULT_MUSIC_STATE.currentTrackId,
+    currentTime:
+      typeof parsed.currentTime === 'number' && Number.isFinite(parsed.currentTime) && parsed.currentTime >= 0
+        ? parsed.currentTime
+        : 0,
+    volume:
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0, Math.min(1, parsed.volume))
+        : DEFAULT_MUSIC_STATE.volume,
+    muted: Boolean(parsed.muted),
+    shuffle: Boolean(parsed.shuffle),
+    repeat: parsed.repeat === 'off' || parsed.repeat === 'all' || parsed.repeat === 'one' ? parsed.repeat : 'all',
+    wasPlaying: Boolean(parsed.wasPlaying),
+    miniPlayerHidden: Boolean(parsed.miniPlayerHidden),
+    customTracks,
+  };
+}
+
+export function saveMusicStateToLocal(state: PersistedMusicState): void {
+  try {
+    localStorage.setItem(KEYS.MUSIC_STATE, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export const DEFAULT_CHILL_STATE: PersistedChillState = {
+  enabled: false,
+  masterVolume: 0.7,
+  activeAmbience: 'rain',
+  backdropAcrossApp: true,
+  channels: {
+    rain: { enabled: true, volume: 0.65, customAudioName: null },
+    ocean: { enabled: false, volume: 0.45, customAudioName: null },
+    fireplace: { enabled: true, volume: 0.4, customAudioName: null },
+    night: { enabled: false, volume: 0.4, customAudioName: null },
+    forest: { enabled: false, volume: 0.45, customAudioName: null },
+  },
+};
+
+export function loadChillStateFromLocal(): PersistedChillState {
+  const parsed = safeParse<Partial<PersistedChillState>>(localStorage.getItem(KEYS.CHILL_STATE), {});
+  const soundIds: ChillSoundId[] = ['rain', 'ocean', 'fireplace', 'night', 'forest'];
+  const channels = { ...DEFAULT_CHILL_STATE.channels };
+
+  for (const id of soundIds) {
+    const incoming = parsed.channels?.[id];
+    if (incoming && typeof incoming === 'object') {
+      channels[id] = {
+        enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : DEFAULT_CHILL_STATE.channels[id].enabled,
+        volume:
+          typeof incoming.volume === 'number' && Number.isFinite(incoming.volume)
+            ? Math.max(0, Math.min(1, incoming.volume))
+            : DEFAULT_CHILL_STATE.channels[id].volume,
+        customAudioName: typeof incoming.customAudioName === 'string' ? incoming.customAudioName : null,
+      };
+    }
+  }
+
+  return {
+    enabled: Boolean(parsed.enabled),
+    masterVolume:
+      typeof parsed.masterVolume === 'number' && Number.isFinite(parsed.masterVolume)
+        ? Math.max(0, Math.min(1, parsed.masterVolume))
+        : DEFAULT_CHILL_STATE.masterVolume,
+    activeAmbience: soundIds.includes(parsed.activeAmbience as ChillSoundId)
+      ? (parsed.activeAmbience as ChillSoundId)
+      : DEFAULT_CHILL_STATE.activeAmbience,
+    backdropAcrossApp:
+      typeof parsed.backdropAcrossApp === 'boolean' ? parsed.backdropAcrossApp : true,
+    channels,
+  };
+}
+
+export function saveChillStateToLocal(state: PersistedChillState): void {
+  try {
+    localStorage.setItem(KEYS.CHILL_STATE, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function formatDurationSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const rounded = Math.floor(seconds);
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
 

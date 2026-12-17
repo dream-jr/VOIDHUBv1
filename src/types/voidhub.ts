@@ -7,6 +7,8 @@ export type PageId =
   | 'shared'
   | 'achievements'
   | 'history'
+  | 'music'
+  | 'chill'
   | 'profile'
   | 'settings';
 
@@ -312,3 +314,55 @@ export interface ToastMessage {
   title: string;
   tone: 'info' | 'success' | 'error';
 }
+
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export type BuiltinTrackPresetId =
+  | 'obsidian-drift'
+  | 'amethyst-nocturne'
+  | 'midnight-compiler'
+  | 'velvet-horizon';
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationSeconds: number;
+  artworkUrl: string;
+  source: 'builtin' | 'local-file';
+  presetId?: BuiltinTrackPresetId;
+  mimeType?: string;
+  fileName?: string;
+  fileSize?: number;
+  addedAt: string;
+}
+
+export interface PersistedMusicState {
+  currentTrackId: string;
+  currentTime: number;
+  volume: number;
+  muted: boolean;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  wasPlaying: boolean;
+  miniPlayerHidden: boolean;
+  customTracks: MusicTrack[];
+}
+
+export type ChillSoundId = 'rain' | 'ocean' | 'fireplace' | 'night' | 'forest';
+
+export interface ChillChannelSettings {
+  enabled: boolean;
+  volume: number;
+  customAudioName: string | null;
+}
+
+export interface PersistedChillState {
+  enabled: boolean;
+  masterVolume: number;
+  activeAmbience: ChillSoundId;
+  backdropAcrossApp: boolean;
+  channels: Record<ChillSoundId, ChillChannelSettings>;
+}
+

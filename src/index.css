@@ -197,3 +197,42 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(139, 92, 246, 0.44);
 }
+
+/* Custom VOIDHUB range sliders (Music Player & Chill Mode mixer) */
+.vh-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(167, 139, 250, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+
+.vh-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--vh-accent);
+  border: 2px solid #f4f2fa;
+  box-shadow: 0 0 12px var(--vh-accent-glow);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.vh-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+.vh-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--vh-accent);
+  border: 2px solid #f4f2fa;
+  box-shadow: 0 0 12px var(--vh-accent-glow);
+  cursor: pointer;
+}
+
