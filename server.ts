@@ -158,6 +158,113 @@ async function startServer() {
         return;
       }
 
+      const extractContentItemsText = (content: unknown): string => {
+        if (typeof content === 'string') return content;
+        if (!Array.isArray(content)) return '';
+        const parts: string[] = [];
+        for (const item of content) {
+          if (typeof item === 'string') {
+            parts.push(item);
+          } else if (item && typeof item === 'object') {
+            const obj = item as {
+              type?: unknown;
+              text?: unknown;
+              thought?: unknown;
+              content?: unknown;
+            };
+            if (obj.type === 'thought' || obj.thought === true) continue;
+            if (
+              typeof obj.text === 'string' &&
+              (obj.type === undefined || obj.type === 'text' || obj.type === 'output_text')
+            ) {
+              parts.push(obj.text);
+            } else if (Array.isArray(obj.content)) {
+              const nested = extractContentItemsText(obj.content);
+              if (nested) parts.push(nested);
+            }
+          }
+        }
+        return parts.join('');
+      };
+
+      const extractInteractionText = (raw: unknown): string => {
+        if (!raw || typeof raw !== 'object') return '';
+        const payload = raw as Record<string, unknown>;
+
+        if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
+          return payload.output_text.trim();
+        }
+
+        if (Array.isArray(payload.steps) && payload.steps.length > 0) {
+          const steps = payload.steps as Array<Record<string, unknown>>;
+          let lastUserIdx = -1;
+          for (let i = steps.length - 1; i >= 0; i--) {
+            if ((steps[i] as { type?: unknown })?.type === 'user_input') {
+              lastUserIdx = i;
+              break;
+            }
+          }
+          const turnParts: string[] = [];
+          for (let i = lastUserIdx + 1; i < steps.length; i++) {
+            const step = steps[i];
+            if (!step || typeof step !== 'object') continue;
+            const stepType = typeof step.type === 'string' ? step.type : '';
+            if (stepType === 'thought' || stepType === 'user_input' || stepType === 'function_call') {
+              continue;
+            }
+            const chunk =
+              extractContentItemsText(step.content) ||
+              (typeof step.text === 'string' ? step.text : '');
+            if (chunk) turnParts.push(chunk);
+          }
+          const joined = turnParts.join('').trim();
+          if (joined) return joined;
+        }
+
+        if (Array.isArray(payload.outputs) && payload.outputs.length > 0) {
+          const outputsJoined = extractContentItemsText(payload.outputs).trim();
+          if (outputsJoined) return outputsJoined;
+        }
+
+        if (Array.isArray(payload.candidates) && payload.candidates.length > 0) {
+          const cand = payload.candidates[0] as { content?: { parts?: unknown } } | undefined;
+          const candText = extractContentItemsText(cand?.content?.parts).trim();
+          if (candText) return candText;
+        }
+
+        if (typeof payload.text === 'string' && payload.text.trim()) {
+          return payload.text.trim();
+        }
+
+        return '';
+      };
+
+      const logSafeServerDiag = (
+        reason: string,
+        model: string,
+        httpStatus: number,
+        raw: unknown,
+        extractedChars: number
+      ) => {
+        const payload = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+        const stepTypes = Array.isArray(payload.steps)
+          ? (payload.steps as Array<{ type?: unknown }>).slice(-6).map((s) => String(s?.type || 'unknown'))
+          : [];
+        console.info(
+          JSON.stringify({
+            event: 'express_ai_gemini_diag',
+            reason,
+            model,
+            httpStatus,
+            interactionStatus: typeof payload.status === 'string' ? payload.status : null,
+            topLevelKeys: Object.keys(payload),
+            stepTypes,
+            outputsCount: Array.isArray(payload.outputs) ? payload.outputs.length : 0,
+            extractedChars,
+          })
+        );
+      };
+
       const classifyGeminiError = (err: unknown) => {
         const statusRaw =
           (err as { status?: number; statusCode?: number })?.status ??
@@ -184,12 +291,13 @@ async function startServer() {
           lower.includes('high demand') ||
           lower.includes('timed out') ||
           lower.includes('timeout');
-        return { isRateLimit, isAuth, isTransient, rawMessage };
+        return { isRateLimit, isAuth, isTransient, rawMessage, statusRaw };
       };
 
       const now = Date.now();
       const skipPrimaryForCooldown = now < primaryRateLimitedUntil;
       let sawRateLimit = skipPrimaryForCooldown;
+      let sawPrimaryEmpty = false;
 
       try {
         const ai = new GoogleGenAI({
@@ -204,7 +312,8 @@ async function startServer() {
         );
 
         let usedModel = skipPrimaryForCooldown ? GEMINI_FALLBACK_MODEL : GEMINI_PRIMARY_MODEL;
-        let interaction;
+        let interaction: unknown;
+        let text = '';
 
         if (skipPrimaryForCooldown) {
           interaction = await ai.interactions.create(
@@ -216,6 +325,7 @@ async function startServer() {
             },
             { timeout: 14_000, maxRetries: 0 }
           );
+          text = extractInteractionText(interaction);
         } else {
           try {
             interaction = await ai.interactions.create(
@@ -227,11 +337,34 @@ async function startServer() {
               },
               { timeout: 22_000, maxRetries: 1 }
             );
+            text = extractInteractionText(interaction);
+            if (!text) {
+              sawPrimaryEmpty = true;
+              logSafeServerDiag('primary_empty_text', GEMINI_PRIMARY_MODEL, 200, interaction, 0);
+              usedModel = GEMINI_FALLBACK_MODEL;
+              interaction = await ai.interactions.create(
+                {
+                  model: GEMINI_FALLBACK_MODEL,
+                  input: promptInput,
+                  system_instruction: systemInstruction,
+                  store: false,
+                },
+                { timeout: 14_000, maxRetries: 0 }
+              );
+              text = extractInteractionText(interaction);
+            }
           } catch (primaryErr) {
             const info = classifyGeminiError(primaryErr);
             if (!info.isRateLimit && !info.isTransient) {
               throw primaryErr;
             }
+            logSafeServerDiag(
+              info.isRateLimit ? 'primary_rate_limited' : 'primary_transient_error',
+              GEMINI_PRIMARY_MODEL,
+              info.statusRaw ?? 0,
+              null,
+              0
+            );
             if (info.isRateLimit) {
               sawRateLimit = true;
               primaryRateLimitedUntil = Date.now() + PRIMARY_RATE_COOLDOWN_MS;
@@ -246,17 +379,29 @@ async function startServer() {
               },
               { timeout: 14_000, maxRetries: 0 }
             );
+            text = extractInteractionText(interaction);
           }
         }
 
-        const text = (interaction.output_text || '').trim();
         if (!text) {
+          logSafeServerDiag('empty_text_final', usedModel, 200, interaction, 0);
+          const statusField =
+            interaction && typeof interaction === 'object'
+              ? (interaction as { status?: unknown }).status
+              : undefined;
+          const statusHint =
+            typeof statusField === 'string' && statusField !== 'completed'
+              ? ` (interaction status: ${statusField})`
+              : '';
           res.status(502).json({
-            error: 'Gemini returned an empty response. Try refining your question.',
+            error: sawPrimaryEmpty
+              ? `Both Gemini models completed without returning text output${statusHint}. Try clarifying your prompt or selecting a smaller Lua snippet.`
+              : `Gemini completed without returning text output${statusHint}. Try clarifying your prompt or selecting a smaller Lua snippet.`,
           });
           return;
         }
 
+        logSafeServerDiag('ok', usedModel, 200, interaction, text.length);
         res.json({
           text,
           model: usedModel,
@@ -264,6 +409,7 @@ async function startServer() {
         });
       } catch (err) {
         const info = classifyGeminiError(err);
+        logSafeServerDiag('upstream_error', GEMINI_FALLBACK_MODEL, info.statusRaw ?? 0, null, 0);
 
         if (info.isRateLimit || (sawRateLimit && info.isTransient)) {
           res.setHeader('Retry-After', '60');

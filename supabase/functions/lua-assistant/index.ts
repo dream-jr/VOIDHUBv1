@@ -254,6 +254,184 @@ Deno.serve(async (req: Request) => {
   const promptInput = buildPrompt({ ...body, action });
   const systemInstruction = buildSystemInstruction(style, includeExplanations);
 
+  function extractContentItemsText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (item && typeof item === "object") {
+        const obj = item as { type?: unknown; text?: unknown; thought?: unknown; content?: unknown };
+        if (obj.type === "thought" || obj.thought === true) continue;
+        if (typeof obj.text === "string" && (obj.type === undefined || obj.type === "text" || obj.type === "output_text")) {
+          parts.push(obj.text);
+        } else if (Array.isArray(obj.content)) {
+          const nested = extractContentItemsText(obj.content);
+          if (nested) parts.push(nested);
+        }
+      }
+    }
+    return parts.join("");
+  }
+
+  function extractInteractionText(payload: Record<string, unknown>): string {
+    if (!payload || typeof payload !== "object") return "";
+
+    // 1. Top-level convenience text fields (when returned by SDK or proxy)
+    if (typeof payload.output_text === "string" && payload.output_text.trim()) {
+      return payload.output_text.trim();
+    }
+
+    // 2. Standard v1beta/interactions wire format: steps[]
+    if (Array.isArray(payload.steps) && payload.steps.length > 0) {
+      const steps = payload.steps as Array<Record<string, unknown>>;
+      const trailingParts: string[] = [];
+      let collecting = false;
+
+      // Mirror @google/genai SDK addOutputProperties: walk backwards from trailing turn
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (!step || typeof step !== "object") continue;
+        const stepType = typeof step.type === "string" ? step.type : "";
+        if (stepType === "user_input") break;
+        if (stepType === "thought") continue;
+        if (stepType && stepType !== "model_output") {
+          if (collecting) break;
+          continue;
+        }
+
+        const chunk =
+          extractContentItemsText(step.content) ||
+          (typeof step.text === "string" ? step.text : "");
+        if (chunk) {
+          collecting = true;
+          trailingParts.push(chunk);
+        }
+      }
+
+      const trailingJoined = trailingParts.reverse().join("").trim();
+      if (trailingJoined) return trailingJoined;
+
+      // Broader pass across the last turn (everything after the last user_input)
+      let lastUserIdx = -1;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if ((steps[i] as { type?: unknown })?.type === "user_input") {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      const turnParts: string[] = [];
+      for (let i = lastUserIdx + 1; i < steps.length; i++) {
+        const step = steps[i];
+        if (!step || typeof step !== "object") continue;
+        const stepType = typeof step.type === "string" ? step.type : "";
+        if (stepType === "thought" || stepType === "user_input" || stepType === "function_call") continue;
+        const chunk =
+          extractContentItemsText(step.content) ||
+          (typeof step.text === "string" ? step.text : "");
+        if (chunk) turnParts.push(chunk);
+      }
+      const turnJoined = turnParts.join("").trim();
+      if (turnJoined) return turnJoined;
+    }
+
+    // 3. Alternate Interactions wire format: outputs[]
+    if (Array.isArray(payload.outputs) && payload.outputs.length > 0) {
+      const outputsJoined = extractContentItemsText(payload.outputs).trim();
+      if (outputsJoined) return outputsJoined;
+    }
+
+    // 4. Standard generateContent wire format: candidates[0].content.parts[]
+    if (Array.isArray(payload.candidates) && payload.candidates.length > 0) {
+      const cand = payload.candidates[0] as { content?: { parts?: unknown } } | undefined;
+      const partsText = extractContentItemsText(cand?.content?.parts).trim();
+      if (partsText) return partsText;
+    }
+
+    // 5. Flat text field fallback
+    if (typeof payload.text === "string" && payload.text.trim()) {
+      return payload.text.trim();
+    }
+
+    return "";
+  }
+
+  function buildSafeDiagnostic(
+    httpStatus: number,
+    model: string,
+    payload: Record<string, unknown>,
+    extractedChars: number,
+    reason: string
+  ) {
+    const steps = Array.isArray(payload?.steps)
+      ? (payload.steps as Array<Record<string, unknown>>).slice(-6).map((s) => ({
+          type: typeof s?.type === "string" ? s.type : "unknown",
+          contentTypes: Array.isArray(s?.content)
+            ? (s.content as Array<Record<string, unknown>>).slice(0, 6).map((c) =>
+                typeof c === "string" ? "string" : typeof c?.type === "string" ? c.type : "object"
+              )
+            : typeof s?.content,
+        }))
+      : undefined;
+
+    const outputs = Array.isArray(payload?.outputs)
+      ? (payload.outputs as Array<Record<string, unknown>>).slice(0, 6).map((o) =>
+          typeof o === "string" ? "string" : typeof o?.type === "string" ? o.type : "object"
+        )
+      : undefined;
+
+    const candidates = Array.isArray(payload?.candidates)
+      ? (payload.candidates as Array<Record<string, unknown>>).slice(0, 2).map((c) => ({
+          finishReason: c?.finishReason ?? null,
+          partsCount: Array.isArray((c?.content as { parts?: unknown })?.parts)
+            ? ((c?.content as { parts?: unknown[] })?.parts?.length ?? 0)
+            : 0,
+        }))
+      : undefined;
+
+    const errorCodes = Array.isArray(payload?.errors)
+      ? (payload.errors as Array<{ code?: unknown }>).map((e) => e?.code ?? "unknown")
+      : undefined;
+
+    return {
+      event: "lua_assistant_gemini_diag",
+      reason,
+      model,
+      httpStatus,
+      interactionStatus: typeof payload?.status === "string" ? payload.status : null,
+      topLevelKeys: payload && typeof payload === "object" ? Object.keys(payload) : [],
+      stepsCount: Array.isArray(payload?.steps) ? payload.steps.length : 0,
+      stepSummary: steps,
+      outputsCount: Array.isArray(payload?.outputs) ? payload.outputs.length : 0,
+      outputTypes: outputs,
+      candidatesCount: Array.isArray(payload?.candidates) ? payload.candidates.length : 0,
+      candidateSummary: candidates,
+      errorCodes,
+      extractedChars,
+    };
+  }
+
+  function buildUsefulEmptyResponseMessage(payload: Record<string, unknown>, sawPrimaryEmpty: boolean): string {
+    const status = typeof payload?.status === "string" ? payload.status : "";
+    const candidates = Array.isArray(payload?.candidates)
+      ? (payload.candidates as Array<{ finishReason?: unknown }>)
+      : [];
+    const finishReason =
+      typeof candidates[0]?.finishReason === "string" ? candidates[0].finishReason : "";
+
+    if (status && status !== "completed") {
+      return `Gemini finished with status "${status}" and returned no text output. Please retry or shorten the selected Lua snippet.`;
+    }
+    if (finishReason && finishReason !== "STOP") {
+      return `Gemini returned no text output (finish reason: ${finishReason}). Try adjusting your prompt or selected code.`;
+    }
+    if (sawPrimaryEmpty) {
+      return "Both Gemini models completed the request without returning text output. Try clarifying your prompt or selecting a smaller Lua snippet.";
+    }
+    return "Gemini completed the request without returning text output. Try clarifying your prompt or selecting a smaller Lua snippet.";
+  }
+
   async function callGeminiModel(model: string, timeoutMs: number) {
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/interactions`,
@@ -297,10 +475,15 @@ Deno.serve(async (req: Request) => {
     const now = Date.now();
     const skipPrimaryForCooldown = now < primaryRateLimitedUntil;
     let sawRateLimit = skipPrimaryForCooldown;
+    let sawPrimaryEmpty = false;
     let result: { response: Response; json: Record<string, unknown>; model: string };
+    let extractedText = "";
 
     if (skipPrimaryForCooldown) {
       result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 14_000);
+      if (result.response.ok) {
+        extractedText = extractInteractionText(result.json);
+      }
     } else {
       try {
         result = await callGeminiModel(GEMINI_PRIMARY_MODEL, 22_000);
@@ -309,17 +492,52 @@ Deno.serve(async (req: Request) => {
         const primaryTransient =
           !result.response.ok && isTransientFailureResponse(result.response.status);
 
-        if (primaryRateLimited || primaryTransient) {
+        if (result.response.ok) {
+          extractedText = extractInteractionText(result.json);
+        }
+
+        const primaryEmpty = result.response.ok && !extractedText;
+        if (primaryRateLimited || primaryTransient || primaryEmpty) {
+          const reason = primaryRateLimited
+            ? "primary_rate_limited"
+            : primaryTransient
+            ? "primary_transient_error"
+            : "primary_empty_text";
+          console.warn(
+            JSON.stringify(
+              buildSafeDiagnostic(
+                result.response.status,
+                result.model,
+                result.json,
+                extractedText.length,
+                reason
+              )
+            )
+          );
+
           if (primaryRateLimited) {
             sawRateLimit = true;
             primaryRateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
           }
+          if (primaryEmpty) {
+            sawPrimaryEmpty = true;
+          }
+
           result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 14_000);
+          extractedText = result.response.ok ? extractInteractionText(result.json) : "";
         }
       } catch (primaryErr) {
         const msg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : "";
         if (msg.includes("timeout") || msg.includes("abort") || msg.includes("network")) {
+          console.warn(
+            JSON.stringify({
+              event: "lua_assistant_gemini_diag",
+              reason: "primary_timeout_or_network",
+              model: GEMINI_PRIMARY_MODEL,
+            })
+          );
           result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 14_000);
+          extractedText = result.response.ok ? extractInteractionText(result.json) : "";
         } else {
           throw primaryErr;
         }
@@ -327,6 +545,17 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!result.response.ok) {
+      console.warn(
+        JSON.stringify(
+          buildSafeDiagnostic(
+            result.response.status,
+            result.model,
+            result.json,
+            0,
+            "upstream_http_error"
+          )
+        )
+      );
       const errObj = (result.json?.error || {}) as { message?: string };
       const fallbackRateLimited = isRateLimitResponse(result.response.status, result.json);
       const fallbackTransient = isTransientFailureResponse(result.response.status);
@@ -373,18 +602,41 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const text =
-      typeof result.json?.output_text === "string" ? result.json.output_text.trim() : "";
-    if (!text) {
+    if (!extractedText) {
+      console.warn(
+        JSON.stringify(
+          buildSafeDiagnostic(
+            result.response.status,
+            result.model,
+            result.json,
+            0,
+            "empty_text_final"
+          )
+        )
+      );
       return new Response(
-        JSON.stringify({ error: "Gemini returned an empty response. Try rephrasing." }),
+        JSON.stringify({
+          error: buildUsefulEmptyResponseMessage(result.json, sawPrimaryEmpty),
+        }),
         { status: 502, headers: corsHeaders }
       );
     }
 
+    console.info(
+      JSON.stringify(
+        buildSafeDiagnostic(
+          result.response.status,
+          result.model,
+          result.json,
+          extractedText.length,
+          "ok"
+        )
+      )
+    );
+
     return new Response(
       JSON.stringify({
-        text,
+        text: extractedText,
         model: result.model,
         action,
       }),
@@ -393,6 +645,12 @@ Deno.serve(async (req: Request) => {
   } catch (err) {
     const raw = err instanceof Error ? err.message : "Failed to reach Gemini API.";
     const isTimeout = raw.toLowerCase().includes("timeout") || raw.toLowerCase().includes("abort");
+    console.warn(
+      JSON.stringify({
+        event: "lua_assistant_gemini_diag",
+        reason: isTimeout ? "request_timeout" : "unexpected_exception",
+      })
+    );
     if (Date.now() < primaryRateLimitedUntil && isTimeout) {
       return new Response(
         JSON.stringify({
