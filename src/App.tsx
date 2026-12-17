@@ -90,6 +90,7 @@ import { HistoryPage } from './pages/HistoryPage';
 import { AchievementsPage } from './pages/AchievementsPage';
 import { MusicPage } from './pages/MusicPage';
 import { ChillModePage } from './pages/ChillModePage';
+import { Studio3DPage } from './pages/Studio3DPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -1541,6 +1542,8 @@ export default function App() {
         {activePage === 'music' && <MusicPage onNavigate={setActivePage} />}
 
         {activePage === 'chill' && <ChillModePage onNavigate={setActivePage} />}
+
+        {activePage === 'studio3d' && <Studio3DPage onToast={pushToast} />}
 
         {activePage === 'profile' && (
           <ProfilePage

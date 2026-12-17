@@ -11,11 +11,15 @@ import type {
   ChillSoundId,
   LocalProfile,
   LuaScript,
+  ModelCategory,
   MusicTrack,
   PersistedChillState,
   PersistedMusicState,
+  PersistedStudio3DState,
   ScriptCategory,
   ScriptVersion,
+  StudioEnvironmentPreset,
+  StudioModelRecord,
   VoidHubSettings,
 } from '../types/voidhub';
 
@@ -34,6 +38,7 @@ const KEYS = {
   AI_NOTES: 'voidhub_ai_notes_v1',
   MUSIC_STATE: 'voidhub_music_state_v1',
   CHILL_STATE: 'voidhub_chill_state_v1',
+  STUDIO_3D_STATE: 'voidhub_studio3d_state_v1',
 };
 
 export const DEFAULT_AVATAR_URL = defaultAvatarUrl;
@@ -932,5 +937,196 @@ export function formatDurationSeconds(seconds: number): string {
   const secs = rounded % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
+
+export const MODEL_CATEGORIES: ModelCategory[] = [
+  'Roblox Characters',
+  'Roblox Accessories',
+  'Cars',
+  'Characters',
+  'Weapons and Props',
+  'Environment Models',
+  'Miscellaneous Objects',
+];
+
+export const BUILTIN_STUDIO_MODELS: StudioModelRecord[] = [
+  {
+    id: 'builtin_model_void_r15',
+    name: 'Void R15 Guardian',
+    category: 'Roblox Characters',
+    source: 'builtin',
+    presetId: 'void-r15-rig',
+    format: 'procedural',
+    notes: 'Articulated Roblox-style R15 character rig with obsidian armor plates and glowing amethyst visor.',
+    isFavorite: true,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_model_cyber_valk',
+    name: 'Amethyst Cyber Valkyrie',
+    category: 'Roblox Accessories',
+    source: 'builtin',
+    presetId: 'cyber-valkyrie-helm',
+    format: 'procedural',
+    notes: 'Winged cyber-valkyrie crown helm accessory with crystal crest and satin obsidian trim.',
+    isFavorite: false,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_model_obsidian_gt',
+    name: 'Obsidian GT Hypercar',
+    category: 'Cars',
+    source: 'builtin',
+    presetId: 'obsidian-gt-coupe',
+    format: 'procedural',
+    notes: 'Widebody aerodynamic sports coupe with tinted glass canopy, aero wing, and rotating alloy wheels.',
+    isFavorite: true,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_model_sentinel_mech',
+    name: 'Sentinel Mech Unit-04',
+    category: 'Characters',
+    source: 'builtin',
+    presetId: 'sentinel-mech',
+    format: 'procedural',
+    notes: 'Bipedal recon mech with dual shoulder pods, sensor bar, and articulated arm rigs.',
+    isFavorite: false,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_model_voidbreaker',
+    name: 'Voidbreaker Greatsword',
+    category: 'Weapons and Props',
+    source: 'builtin',
+    presetId: 'voidbreaker-blade',
+    format: 'procedural',
+    notes: 'Beveled amethyst plasma greatsword with crossguard, energy core, and wrapped metallic hilt.',
+    isFavorite: false,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_model_shrine',
+    name: 'Amethyst Monolith Shrine',
+    category: 'Environment Models',
+    source: 'builtin',
+    presetId: 'amethyst-shrine',
+    format: 'procedural',
+    notes: 'Stepped obsidian stone dais framed by torii pillars and a levitating crystal monolith.',
+    isFavorite: false,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin_model_gyro_relic',
+    name: 'Gyroscopic Void Relic',
+    category: 'Miscellaneous Objects',
+    source: 'builtin',
+    presetId: 'gyro-relic',
+    format: 'procedural',
+    notes: 'Tri-axis brushed metallic gimbal rings orbiting an optical amethyst core.',
+    isFavorite: false,
+    isPrivate: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+const VALID_ENV_PRESETS: StudioEnvironmentPreset[] = [
+  'obsidian-studio',
+  'cyber-violet',
+  'warm-daylight',
+  'dark-showcase',
+  'rim-noir',
+];
+
+export const DEFAULT_STUDIO_3D_STATE: PersistedStudio3DState = {
+  selectedModelId: BUILTIN_STUDIO_MODELS[0].id,
+  environmentPreset: 'obsidian-studio',
+  backgroundColor: '#07050c',
+  lightIntensity: 1.15,
+  showGrid: true,
+  wireframe: false,
+  playbackSpeed: 1.0,
+  customModels: [],
+  builtinFavorites: [BUILTIN_STUDIO_MODELS[0].id, BUILTIN_STUDIO_MODELS[2].id],
+  builtinNotes: {},
+};
+
+export function loadStudio3DStateFromLocal(): PersistedStudio3DState {
+  const parsed = safeParse<Partial<PersistedStudio3DState>>(
+    localStorage.getItem(KEYS.STUDIO_3D_STATE),
+    {}
+  );
+
+  const customModels = Array.isArray(parsed.customModels)
+    ? parsed.customModels
+        .filter(
+          (m): m is StudioModelRecord =>
+            Boolean(m && typeof m.id === 'string' && typeof m.name === 'string')
+        )
+        .map((m) => ({
+          ...m,
+          category: MODEL_CATEGORIES.includes(m.category) ? m.category : 'Miscellaneous Objects',
+          format: m.format === 'gltf' ? ('gltf' as const) : ('glb' as const),
+          source: 'local-import' as const,
+          isPrivate: true,
+        }))
+    : [];
+
+  return {
+    selectedModelId:
+      typeof parsed.selectedModelId === 'string' && parsed.selectedModelId
+        ? parsed.selectedModelId
+        : DEFAULT_STUDIO_3D_STATE.selectedModelId,
+    environmentPreset: VALID_ENV_PRESETS.includes(
+      parsed.environmentPreset as StudioEnvironmentPreset
+    )
+      ? (parsed.environmentPreset as StudioEnvironmentPreset)
+      : DEFAULT_STUDIO_3D_STATE.environmentPreset,
+    backgroundColor:
+      typeof parsed.backgroundColor === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.backgroundColor)
+        ? parsed.backgroundColor
+        : DEFAULT_STUDIO_3D_STATE.backgroundColor,
+    lightIntensity:
+      typeof parsed.lightIntensity === 'number' && Number.isFinite(parsed.lightIntensity)
+        ? Math.max(0.1, Math.min(3.0, parsed.lightIntensity))
+        : DEFAULT_STUDIO_3D_STATE.lightIntensity,
+    showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : DEFAULT_STUDIO_3D_STATE.showGrid,
+    wireframe:
+      typeof parsed.wireframe === 'boolean' ? parsed.wireframe : DEFAULT_STUDIO_3D_STATE.wireframe,
+    playbackSpeed:
+      typeof parsed.playbackSpeed === 'number' && Number.isFinite(parsed.playbackSpeed)
+        ? Math.max(0.1, Math.min(3.0, parsed.playbackSpeed))
+        : DEFAULT_STUDIO_3D_STATE.playbackSpeed,
+    customModels,
+    builtinFavorites: Array.isArray(parsed.builtinFavorites)
+      ? parsed.builtinFavorites.filter((id): id is string => typeof id === 'string')
+      : DEFAULT_STUDIO_3D_STATE.builtinFavorites,
+    builtinNotes:
+      parsed.builtinNotes && typeof parsed.builtinNotes === 'object' && !Array.isArray(parsed.builtinNotes)
+        ? (parsed.builtinNotes as Record<string, string>)
+        : {},
+  };
+}
+
+export function saveStudio3DStateToLocal(state: PersistedStudio3DState): void {
+  try {
+    localStorage.setItem(KEYS.STUDIO_3D_STATE, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 
 

@@ -9,6 +9,7 @@ export type PageId =
   | 'history'
   | 'music'
   | 'chill'
+  | 'studio3d'
   | 'profile'
   | 'settings';
 
@@ -365,4 +366,78 @@ export interface PersistedChillState {
   backdropAcrossApp: boolean;
   channels: Record<ChillSoundId, ChillChannelSettings>;
 }
+
+export type ModelCategory =
+  | 'Roblox Characters'
+  | 'Roblox Accessories'
+  | 'Cars'
+  | 'Characters'
+  | 'Weapons and Props'
+  | 'Environment Models'
+  | 'Miscellaneous Objects';
+
+export type BuiltinStudioModelId =
+  | 'void-r15-rig'
+  | 'cyber-valkyrie-helm'
+  | 'obsidian-gt-coupe'
+  | 'sentinel-mech'
+  | 'voidbreaker-blade'
+  | 'amethyst-shrine'
+  | 'gyro-relic';
+
+export type StudioEnvironmentPreset =
+  | 'obsidian-studio'
+  | 'cyber-violet'
+  | 'warm-daylight'
+  | 'dark-showcase'
+  | 'rim-noir';
+
+export interface StudioModelRecord {
+  id: string;
+  name: string;
+  category: ModelCategory;
+  source: 'builtin' | 'local-import';
+  presetId?: BuiltinStudioModelId;
+  fileName?: string;
+  format: 'procedural' | 'glb' | 'gltf';
+  fileSize?: number;
+  notes: string;
+  isFavorite: boolean;
+  isPrivate: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioAnimationClipInfo {
+  name: string;
+  duration: number;
+}
+
+export interface StudioModelStats {
+  meshCount: number;
+  materialCount: number;
+  triangleCount: number;
+  vertexCount: number;
+  animationCount: number;
+  dimensions: {
+    width: number;
+    height: number;
+    depth: number;
+  };
+  generator?: string;
+}
+
+export interface PersistedStudio3DState {
+  selectedModelId: string;
+  environmentPreset: StudioEnvironmentPreset;
+  backgroundColor: string;
+  lightIntensity: number;
+  showGrid: boolean;
+  wireframe: boolean;
+  playbackSpeed: number;
+  customModels: StudioModelRecord[];
+  builtinFavorites: string[];
+  builtinNotes: Record<string, string>;
+}
+
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
+  Box,
   Check,
   CheckCheck,
   Code2,
@@ -109,6 +110,7 @@ export const Layout: React.FC<LayoutProps> = ({
     { id: 'history', label: 'Version History', icon: History, count: counts.history },
     { id: 'music', label: 'Music Player', icon: Music2 },
     { id: 'chill', label: 'Chill Mode', icon: MoonStar },
+    { id: 'studio3d', label: '3D Studio', icon: Box },
     { id: 'profile', label: 'User Profile', icon: User },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
