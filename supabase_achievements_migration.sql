@@ -1,9 +1,3 @@
--- ============================================================================
--- VOIDHUB — Achievement, XP, Streak, Comments & Admin SQL Migration
--- Safe to run on an existing VOIDHUB Supabase database (idempotent).
--- Preserves all existing tables, triggers, functions, and RLS policies.
--- ============================================================================
-
 create schema if not exists private;
 
 -- ----------------------------------------------------------------------------
