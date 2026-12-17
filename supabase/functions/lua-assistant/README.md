@@ -6,7 +6,7 @@ This Deno Edge Function powers the VOIDHUB Personal AI Lua Assistant when the ap
 - Requires a valid signed-in Supabase user session (`Authorization: Bearer <jwt>`).
 - Stores `GEMINI_API_KEY` exclusively inside Supabase Edge Function secrets (never in browser JS or `VITE_*` variables).
 - Enforces payload size bounds (`<= 96 KB` request, `<= 4,000` chars prompt, `<= 24,000` chars code) and per-user rate limiting (20 requests/minute).
-- Uses Google Gemini (`gemini-4-hydrogen`, with automatic transient-overload fallback to `gemini-3.5-flash-lite`) via server-side HTTPS (`x-goog-api-key` header) with Roblox Luau safety instructions.
+- Uses Google Gemini (`gemini-3.5-flash-lite` primary for higher Flash-Lite free-tier throughput, with automatic HTTP 429 / 503 fallback to `gemini-4-hydrogen`) via server-side HTTPS (`x-goog-api-key` header) with Roblox Luau safety instructions.
 
 ## Deployment (Android Phone — No PC Required)
 

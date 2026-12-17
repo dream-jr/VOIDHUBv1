@@ -29,10 +29,10 @@ const SUPABASE_PUBLIC_KEY = (
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
-const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
-const HYDROGEN_COOLDOWN_MS = 120_000;
-let hydrogenCooldownUntil = 0;
+const GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_MODEL = 'gemini-4-hydrogen';
+const PRIMARY_RATE_COOLDOWN_MS = 60_000;
+let primaryRateLimitedUntil = 0;
 
 const AI_RATE_WINDOW_MS = 60_000;
 const AI_RATE_MAX_PER_MIN = 20;
@@ -158,6 +158,39 @@ async function startServer() {
         return;
       }
 
+      const classifyGeminiError = (err: unknown) => {
+        const statusRaw =
+          (err as { status?: number; statusCode?: number })?.status ??
+          (err as { statusCode?: number })?.statusCode;
+        const errName = err instanceof Error ? err.name : '';
+        const rawMessage =
+          err instanceof Error ? err.message : 'Unable to reach Gemini AI service.';
+        const lower = rawMessage.toLowerCase();
+        const isRateLimit =
+          statusRaw === 429 ||
+          lower.includes('resource_exhausted') ||
+          lower.includes('quota') ||
+          lower.includes('rate limit');
+        const isAuth =
+          statusRaw === 401 ||
+          statusRaw === 403 ||
+          lower.includes('api_key_invalid') ||
+          lower.includes('permission_denied');
+        const isTransient =
+          statusRaw === 503 ||
+          statusRaw === 504 ||
+          errName.includes('Timeout') ||
+          lower.includes('service_unavailable') ||
+          lower.includes('high demand') ||
+          lower.includes('timed out') ||
+          lower.includes('timeout');
+        return { isRateLimit, isAuth, isTransient, rawMessage };
+      };
+
+      const now = Date.now();
+      const skipPrimaryForCooldown = now < primaryRateLimitedUntil;
+      let sawRateLimit = skipPrimaryForCooldown;
+
       try {
         const ai = new GoogleGenAI({
           apiKey: geminiKey,
@@ -170,55 +203,50 @@ async function startServer() {
           validated.data.includeExplanations
         );
 
-        const now = Date.now();
-        const preferFallbackFirst = now < hydrogenCooldownUntil;
-        let usedModel = preferFallbackFirst ? GEMINI_FALLBACK_MODEL : GEMINI_PRIMARY_MODEL;
+        let usedModel = skipPrimaryForCooldown ? GEMINI_FALLBACK_MODEL : GEMINI_PRIMARY_MODEL;
         let interaction;
 
-        try {
+        if (skipPrimaryForCooldown) {
           interaction = await ai.interactions.create(
             {
-              model: usedModel,
+              model: GEMINI_FALLBACK_MODEL,
               input: promptInput,
               system_instruction: systemInstruction,
               store: false,
             },
-            {
-              timeout: preferFallbackFirst ? 25_000 : 8_000,
-              maxRetries: preferFallbackFirst ? 1 : 0,
+            { timeout: 14_000, maxRetries: 0 }
+          );
+        } else {
+          try {
+            interaction = await ai.interactions.create(
+              {
+                model: GEMINI_PRIMARY_MODEL,
+                input: promptInput,
+                system_instruction: systemInstruction,
+                store: false,
+              },
+              { timeout: 22_000, maxRetries: 1 }
+            );
+          } catch (primaryErr) {
+            const info = classifyGeminiError(primaryErr);
+            if (!info.isRateLimit && !info.isTransient) {
+              throw primaryErr;
             }
-          );
-        } catch (primaryErr) {
-          const primaryStatus =
-            (primaryErr as { status?: number; statusCode?: number })?.status ??
-            (primaryErr as { statusCode?: number })?.statusCode;
-          const primaryName = primaryErr instanceof Error ? primaryErr.name : '';
-          const primaryMsg = (primaryErr instanceof Error ? primaryErr.message : '').toLowerCase();
-          const isTransientPrimaryFailure =
-            !preferFallbackFirst &&
-            (primaryStatus === 503 ||
-              primaryStatus === 504 ||
-              primaryName.includes('Timeout') ||
-              primaryMsg.includes('high demand') ||
-              primaryMsg.includes('service_unavailable') ||
-              primaryMsg.includes('timed out') ||
-              primaryMsg.includes('timeout'));
-
-          if (!isTransientPrimaryFailure) {
-            throw primaryErr;
+            if (info.isRateLimit) {
+              sawRateLimit = true;
+              primaryRateLimitedUntil = Date.now() + PRIMARY_RATE_COOLDOWN_MS;
+            }
+            usedModel = GEMINI_FALLBACK_MODEL;
+            interaction = await ai.interactions.create(
+              {
+                model: GEMINI_FALLBACK_MODEL,
+                input: promptInput,
+                system_instruction: systemInstruction,
+                store: false,
+              },
+              { timeout: 14_000, maxRetries: 0 }
+            );
           }
-
-          hydrogenCooldownUntil = Date.now() + HYDROGEN_COOLDOWN_MS;
-          usedModel = GEMINI_FALLBACK_MODEL;
-          interaction = await ai.interactions.create(
-            {
-              model: usedModel,
-              input: promptInput,
-              system_instruction: systemInstruction,
-              store: false,
-            },
-            { timeout: 25_000, maxRetries: 1 }
-          );
         }
 
         const text = (interaction.output_text || '').trim();
@@ -235,40 +263,24 @@ async function startServer() {
           action: validated.data.action,
         });
       } catch (err) {
-        const statusRaw =
-          (err as { status?: number; statusCode?: number })?.status ??
-          (err as { statusCode?: number })?.statusCode;
-        const errName = err instanceof Error ? err.name : '';
-        const rawMessage =
-          err instanceof Error ? err.message : 'Unable to reach Gemini AI service.';
-        const lower = rawMessage.toLowerCase();
+        const info = classifyGeminiError(err);
 
-        if (statusRaw === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+        if (info.isRateLimit || (sawRateLimit && info.isTransient)) {
+          res.setHeader('Retry-After', '60');
           res.status(429).json({
-            error: 'Gemini API rate limit or quota exceeded. Please wait briefly and try again.',
+            error:
+              'All available Gemini free-tier models are currently rate-limited. Please wait about a minute and click Retry Failed Request.',
           });
           return;
         }
-        if (
-          statusRaw === 401 ||
-          statusRaw === 403 ||
-          lower.includes('api_key_invalid') ||
-          lower.includes('permission_denied')
-        ) {
+        if (info.isAuth) {
           res.status(403).json({
             error:
               'Gemini API credentials were rejected. Check your server-side GEMINI_API_KEY configuration.',
           });
           return;
         }
-        if (
-          statusRaw === 503 ||
-          statusRaw === 504 ||
-          errName.includes('Timeout') ||
-          lower.includes('service_unavailable') ||
-          lower.includes('high demand') ||
-          lower.includes('timed out')
-        ) {
+        if (info.isTransient) {
           res.setHeader('Retry-After', '5');
           res.status(503).json({
             error:
@@ -277,7 +289,7 @@ async function startServer() {
           return;
         }
         res.status(502).json({
-          error: `AI service error: ${rawMessage}`,
+          error: `AI service error: ${info.rawMessage}`,
         });
       }
     }

@@ -1,14 +1,16 @@
 // @ts-nocheck — Supabase Edge Function runs on Deno runtime
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const GEMINI_PRIMARY_MODEL = "gemini-4-hydrogen";
-const GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_PRIMARY_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_FALLBACK_MODEL = "gemini-4-hydrogen";
+const RATE_LIMIT_COOLDOWN_MS = 60_000;
 const MAX_PROMPT_CHARS = 4000;
 const MAX_CODE_CHARS = 24000;
 const MAX_HISTORY_ITEMS = 12;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 20;
 
+let primaryRateLimitedUntil = 0;
 const rateBuckets = new Map<string, number[]>();
 
 const ALLOWED_ACTIONS = new Set([
@@ -280,33 +282,93 @@ Deno.serve(async (req: Request) => {
     return { response, json, model };
   }
 
+  function isRateLimitResponse(status: number, json: Record<string, unknown>): boolean {
+    if (status === 429) return true;
+    const errObj = (json?.error || {}) as { message?: string; status?: string };
+    const msg = `${errObj.status || ""} ${errObj.message || ""}`.toLowerCase();
+    return msg.includes("resource_exhausted") || msg.includes("rate limit") || msg.includes("quota");
+  }
+
+  function isTransientFailureResponse(status: number): boolean {
+    return status === 503 || status === 504;
+  }
+
   try {
+    const now = Date.now();
+    const skipPrimaryForCooldown = now < primaryRateLimitedUntil;
+    let sawRateLimit = skipPrimaryForCooldown;
     let result: { response: Response; json: Record<string, unknown>; model: string };
-    try {
-      result = await callGeminiModel(GEMINI_PRIMARY_MODEL, 8_000);
-      if (result.response.status === 503 || result.response.status === 504) {
-        result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 25_000);
-      }
-    } catch (primaryErr) {
-      const msg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : "";
-      if (msg.includes("timeout") || msg.includes("abort") || msg.includes("network")) {
-        result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 25_000);
-      } else {
-        throw primaryErr;
+
+    if (skipPrimaryForCooldown) {
+      result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 14_000);
+    } else {
+      try {
+        result = await callGeminiModel(GEMINI_PRIMARY_MODEL, 22_000);
+        const primaryRateLimited =
+          !result.response.ok && isRateLimitResponse(result.response.status, result.json);
+        const primaryTransient =
+          !result.response.ok && isTransientFailureResponse(result.response.status);
+
+        if (primaryRateLimited || primaryTransient) {
+          if (primaryRateLimited) {
+            sawRateLimit = true;
+            primaryRateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+          }
+          result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 14_000);
+        }
+      } catch (primaryErr) {
+        const msg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : "";
+        if (msg.includes("timeout") || msg.includes("abort") || msg.includes("network")) {
+          result = await callGeminiModel(GEMINI_FALLBACK_MODEL, 14_000);
+        } else {
+          throw primaryErr;
+        }
       }
     }
 
     if (!result.response.ok) {
       const errObj = (result.json?.error || {}) as { message?: string };
+      const fallbackRateLimited = isRateLimitResponse(result.response.status, result.json);
+      const fallbackTransient = isTransientFailureResponse(result.response.status);
+
+      if (fallbackRateLimited || (sawRateLimit && fallbackTransient)) {
+        return new Response(
+          JSON.stringify({
+            error:
+              "All available Gemini free-tier models are currently rate-limited. Please wait about a minute and click Retry Failed Request.",
+          }),
+          {
+            status: 429,
+            headers: { ...corsHeaders, "Retry-After": "60" },
+          }
+        );
+      }
+
+      if (result.response.status === 401 || result.response.status === 403) {
+        return new Response(
+          JSON.stringify({
+            error:
+              "Gemini API credentials were rejected. Verify your GEMINI_API_KEY secret in Supabase Edge Function secrets.",
+          }),
+          { status: 403, headers: corsHeaders }
+        );
+      }
+
+      if (fallbackTransient) {
+        return new Response(
+          JSON.stringify({
+            error: "Gemini AI is temporarily busy or timed out. Please retry in a few seconds.",
+          }),
+          {
+            status: 503,
+            headers: { ...corsHeaders, "Retry-After": "5" },
+          }
+        );
+      }
+
       const msg = errObj.message || `Gemini API returned HTTP ${result.response.status}.`;
-      const outStatus =
-        result.response.status === 429
-          ? 429
-          : result.response.status === 503 || result.response.status === 504
-          ? 503
-          : 502;
       return new Response(JSON.stringify({ error: msg }), {
-        status: outStatus,
+        status: 502,
         headers: corsHeaders,
       });
     }
@@ -331,6 +393,18 @@ Deno.serve(async (req: Request) => {
   } catch (err) {
     const raw = err instanceof Error ? err.message : "Failed to reach Gemini API.";
     const isTimeout = raw.toLowerCase().includes("timeout") || raw.toLowerCase().includes("abort");
+    if (Date.now() < primaryRateLimitedUntil && isTimeout) {
+      return new Response(
+        JSON.stringify({
+          error:
+            "All available Gemini free-tier models are currently rate-limited or busy. Please wait about a minute and click Retry Failed Request.",
+        }),
+        {
+          status: 429,
+          headers: { ...corsHeaders, "Retry-After": "60" },
+        }
+      );
+    }
     return new Response(
       JSON.stringify({
         error: isTimeout
