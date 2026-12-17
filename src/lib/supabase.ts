@@ -652,6 +652,20 @@ export async function saveCloudScript(
   return rowToLocalScript(data as CloudScriptRow, syncedAt);
 }
 
+export async function fetchCloudScriptById(scriptId: string): Promise<LuaScript | null> {
+  if (!supabase) return null;
+  const syncedAt = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('scripts')
+    .select('*')
+    .eq('id', scriptId)
+    .maybeSingle();
+
+  if (error) throw new Error(formatSupabaseError(error, 'Unable to load script from Supabase.'));
+  if (!data) return null;
+  return rowToLocalScript(data as CloudScriptRow, syncedAt);
+}
+
 export async function deleteCloudScript(userId: string, scriptId: string): Promise<void> {
   if (!supabase) return;
   const { error } = await supabase
@@ -744,6 +758,18 @@ export async function fetchCloudVersions(): Promise<ScriptVersion[]> {
     .order('created_at', { ascending: false });
 
   if (error) throw new Error(formatSupabaseError(error, 'Failed to load version history.'));
+  return ((data || []) as CloudVersionRow[]).map(rowToVersion);
+}
+
+export async function fetchScriptVersionsByScriptId(scriptId: string): Promise<ScriptVersion[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('script_versions')
+    .select('*')
+    .eq('script_id', scriptId)
+    .order('version_number', { ascending: false });
+
+  if (error) throw new Error(formatSupabaseError(error, 'Failed to load script versions from Supabase.'));
   return ((data || []) as CloudVersionRow[]).map(rowToVersion);
 }
 

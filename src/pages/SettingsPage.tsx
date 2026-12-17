@@ -9,7 +9,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { ThemeId, VoidHubSettings } from '../types/voidhub';
+import type {
+  EditorFontFamily,
+  EditorThemeId,
+  ThemeId,
+  VoidHubSettings,
+} from '../types/voidhub';
+import { EDITOR_THEMES } from '../lib/luaLanguage';
 import { SUPABASE_SCHEMA_SQL } from '../lib/supabase';
 import { formatBytes, getLocalStorageUsageBytes } from '../utils/storage';
 
@@ -121,20 +127,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[var(--vh-text-muted)]">
-              Default Editor Engine
+              Syntax Theme
             </label>
             <select
-              value={settings.editorEngine}
+              value={settings.editorTheme}
               onChange={(e) =>
-                onUpdateSettings({ editorEngine: e.target.value as 'monaco' | 'touch' })
+                onUpdateSettings({ editorTheme: e.target.value as EditorThemeId })
               }
               className="w-full rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--vh-text)] focus:border-[var(--vh-accent)] focus:outline-none"
             >
-              <option value="monaco">Monaco IDE (Desktop & Modern Browsers)</option>
-              <option value="touch">Offline / Touch Lua Editor (Android Optimized)</option>
+              {(Object.keys(EDITOR_THEMES) as EditorThemeId[]).map((themeKey) => (
+                <option key={themeKey} value={themeKey}>
+                  {EDITOR_THEMES[themeKey].label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--vh-text-muted)]">
+              Monospace Font Family
+            </label>
+            <select
+              value={settings.fontFamily}
+              onChange={(e) =>
+                onUpdateSettings({ fontFamily: e.target.value as EditorFontFamily })
+              }
+              className="w-full rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--vh-text)] focus:border-[var(--vh-accent)] focus:outline-none"
+            >
+              <option value="jetbrains-mono">JetBrains Mono</option>
+              <option value="fira-code">Fira Code</option>
+              <option value="cascadia-code">Cascadia Code</option>
+              <option value="system-mono">System Monospace</option>
             </select>
           </div>
 
@@ -154,20 +181,45 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[var(--vh-text-muted)]">
-              Tab Indentation
+              Indentation
             </label>
             <select
-              value={settings.tabSize}
-              onChange={(e) => onUpdateSettings({ tabSize: Number(e.target.value) })}
+              value={
+                settings.indentUsingTabs
+                  ? 'tabs'
+                  : settings.tabSize === 4
+                    ? 'spaces-4'
+                    : 'spaces-2'
+              }
+              onChange={(e) => {
+                if (e.target.value === 'tabs') {
+                  onUpdateSettings({ indentUsingTabs: true, tabSize: 4 });
+                } else if (e.target.value === 'spaces-4') {
+                  onUpdateSettings({ indentUsingTabs: false, tabSize: 4 });
+                } else {
+                  onUpdateSettings({ indentUsingTabs: false, tabSize: 2 });
+                }
+              }}
               className="w-full rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--vh-text)] focus:border-[var(--vh-accent)] focus:outline-none"
             >
-              <option value={2}>2 Spaces</option>
-              <option value={4}>4 Spaces</option>
+              <option value="spaces-2">2 Spaces</option>
+              <option value="spaces-4">4 Spaces</option>
+              <option value="tabs">Tabs</option>
             </select>
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
+            <span>Line Numbers</span>
+            <input
+              type="checkbox"
+              checked={settings.showLineNumbers}
+              onChange={(e) => onUpdateSettings({ showLineNumbers: e.target.checked })}
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
           <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
             <span>Word Wrap</span>
             <input
@@ -179,7 +231,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </label>
 
           <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
-            <span>Monaco Minimap</span>
+            <span>Code Minimap</span>
             <input
               type="checkbox"
               checked={settings.minimap}
@@ -189,7 +241,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </label>
 
           <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
-            <span>Auto-Snapshot on Save</span>
+            <span>Auto-Save Edits</span>
+            <input
+              type="checkbox"
+              checked={settings.autoSave}
+              onChange={(e) => onUpdateSettings({ autoSave: e.target.checked })}
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg-elevated)] px-4 py-3 text-sm text-[var(--vh-text)]">
+            <span>Auto-Snapshot</span>
             <input
               type="checkbox"
               checked={settings.autoSnapshot}

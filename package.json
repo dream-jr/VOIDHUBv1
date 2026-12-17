@@ -12,7 +12,14 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@google/genai": "^2.4.0",
+    "@lezer/highlight": "^1.2.5",
     "@monaco-editor/react": "^4.7.0",
     "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.3.3",

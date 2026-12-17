@@ -26,7 +26,20 @@ export type ThemeId =
   | 'eclipse-noir'
   | 'amethyst-mist';
 
-export type EditorEngine = 'monaco' | 'touch';
+export type EditorEngine = 'codemirror' | 'monaco' | 'touch';
+
+export type EditorThemeId =
+  | 'voidhub-dark'
+  | 'midnight-purple'
+  | 'dracula'
+  | 'monokai'
+  | 'light';
+
+export type EditorFontFamily =
+  | 'jetbrains-mono'
+  | 'fira-code'
+  | 'cascadia-code'
+  | 'system-mono';
 
 export type SharePermission = 'read' | 'fork' | 'edit';
 export type ShareType = 'direct_user' | 'public_link';
@@ -67,10 +80,15 @@ export interface ScriptVersion {
 export interface VoidHubSettings {
   theme: ThemeId;
   editorEngine: EditorEngine;
+  editorTheme: EditorThemeId;
   fontSize: number;
+  fontFamily: EditorFontFamily;
   tabSize: number;
+  indentUsingTabs: boolean;
   wordWrap: boolean;
   minimap: boolean;
+  showLineNumbers: boolean;
+  autoSave: boolean;
   autoSnapshot: boolean;
 }
 

@@ -8,7 +8,6 @@ import type { User } from '@supabase/supabase-js';
 import { AlertCircle, CheckCircle2, Copy, Download, ExternalLink, X } from 'lucide-react';
 import type {
   CloudNotification,
-  EditorEngine,
   LocalProfile,
   LuaScript,
   PageId,
@@ -741,6 +740,8 @@ export default function App() {
           );
         });
     }
+
+    return created;
   };
 
   const createSnapshot = useCallback(
@@ -790,14 +791,14 @@ export default function App() {
     [cloudUser, pushToast]
   );
 
-  const updateScript = (
+  const updateScript = async (
     scriptId: string,
     patch: Partial<LuaScript>,
     options?: { saveSnapshot?: boolean; snapshotNote?: string }
-  ) => {
+  ): Promise<LuaScript | null> => {
     const now = new Date().toISOString();
     const existingTarget = allAccessibleScripts.find((s) => s.id === scriptId);
-    if (!existingTarget) return;
+    if (!existingTarget) return null;
 
     const isSharedTarget = Boolean(
       cloudUser && existingTarget.ownerId && existingTarget.ownerId !== cloudUser.id
@@ -823,25 +824,48 @@ export default function App() {
     }
 
     if (cloudUser && isSupabaseConfigured) {
-      saveCloudScript(cloudUser.id, nextScript, profile.displayName)
-        .then((saved) => {
-          if (isSharedTarget) {
-            setSharedWithMe((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
-          } else {
-            setScripts((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
-          }
-          if (patch.isPublic !== undefined || patch.isVault !== undefined) {
-            refreshProgressionAfterAction();
-          }
-        })
-        .catch((err) => {
-          pushToast(
-            err instanceof Error ? err.message : 'Updated locally; cloud save failed',
-            'error'
-          );
-        });
+      const saved = await saveCloudScript(cloudUser.id, nextScript, profile.displayName);
+      if (isSharedTarget) {
+        setSharedWithMe((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
+      } else {
+        setScripts((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
+      }
+      if (patch.isPublic !== undefined || patch.isVault !== undefined) {
+        refreshProgressionAfterAction();
+      }
+      return saved;
     }
+
+    return nextScript;
   };
+
+  const handleMergeCloudVersions = useCallback(
+    (_scriptId: string, incoming: ScriptVersion[]) => {
+      if (incoming.length === 0) return;
+      setVersions((prev) => {
+        const map = new Map(prev.map((v) => [v.id, v]));
+        for (const v of incoming) {
+          map.set(v.id, v);
+        }
+        return Array.from(map.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      });
+    },
+    []
+  );
+
+  const handleCloudScriptLoaded = useCallback(
+    (remote: LuaScript) => {
+      const isShared = Boolean(cloudUser && remote.ownerId && remote.ownerId !== cloudUser.id);
+      if (isShared) {
+        setSharedWithMe((prev) => prev.map((s) => (s.id === remote.id ? remote : s)));
+      } else {
+        setScripts((prev) => prev.map((s) => (s.id === remote.id ? remote : s)));
+      }
+    },
+    [cloudUser]
+  );
 
   const handleToggleFavorite = async (script: LuaScript) => {
     const isOwned = !cloudUser || !script.ownerId || script.ownerId === cloudUser.id;
@@ -984,7 +1008,12 @@ export default function App() {
       target.id,
       { code: version.code },
       { saveSnapshot: true, snapshotNote: `Restored from v${version.versionNumber}` }
-    );
+    ).catch((err) => {
+      pushToast(
+        err instanceof Error ? err.message : 'Restored locally; cloud save failed',
+        'error'
+      );
+    });
     setActiveScriptId(target.id);
     setActivePage('editor');
   };
@@ -1270,7 +1299,12 @@ export default function App() {
             onTogglePublic={(id) => {
               const target = scripts.find((s) => s.id === id);
               if (target) {
-                updateScript(id, { isPublic: !target.isPublic });
+                updateScript(id, { isPublic: !target.isPublic }).catch((err) =>
+                  pushToast(
+                    err instanceof Error ? err.message : 'Updated locally; cloud save failed',
+                    'error'
+                  )
+                );
                 pushToast(
                   target.isPublic ? 'Script set to private' : 'Public share link enabled',
                   'info'
@@ -1280,7 +1314,13 @@ export default function App() {
             onToggleVault={(id) => {
               const target = scripts.find((s) => s.id === id);
               if (target) {
-                updateScript(id, { isVault: !target.isVault, isPublic: false, allowFork: false });
+                updateScript(id, { isVault: !target.isVault, isPublic: false, allowFork: false }).catch(
+                  (err) =>
+                    pushToast(
+                      err instanceof Error ? err.message : 'Updated locally; cloud save failed',
+                      'error'
+                    )
+                );
                 pushToast(
                   target.isVault ? 'Moved out of Vault' : 'Moved to Private Vault',
                   'info'
@@ -1299,15 +1339,16 @@ export default function App() {
                 ? editableScripts.filter((s) => !s.isVault)
                 : editableScripts
             }
+            versions={versions}
             activeScriptId={activeScriptId}
             cloudUserId={cloudUser?.id ?? null}
             settings={settings}
             onSelectScript={setActiveScriptId}
+            onCreateScript={createScript}
             onUpdateScript={updateScript}
+            onDuplicateScript={duplicateScript}
             onToggleFavorite={handleToggleFavorite}
-            onEngineChange={(engine: EditorEngine) =>
-              setSettings((prev) => ({ ...prev, editorEngine: engine }))
-            }
+            onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
             onOpenNewModal={() => {
               setNewModalDefaultVault(false);
               setNewModalOpen(true);
@@ -1318,6 +1359,10 @@ export default function App() {
               pushToast(`Downloaded ${s.title}.lua`, 'success');
             }}
             onRequestDelete={setScriptPendingDelete}
+            onRestoreVersion={handleRestoreVersion}
+            onMergeCloudVersions={handleMergeCloudVersions}
+            onCloudScriptLoaded={handleCloudScriptLoaded}
+            onToast={pushToast}
             onNavigate={setActivePage}
           />
         )}
@@ -1348,7 +1393,12 @@ export default function App() {
               pushToast(`Downloaded ${s.title}.lua`, 'success');
             }}
             onMoveOutOfVault={(id) => {
-              updateScript(id, { isVault: false });
+              updateScript(id, { isVault: false }).catch((err) =>
+                pushToast(
+                  err instanceof Error ? err.message : 'Updated locally; cloud save failed',
+                  'error'
+                )
+              );
               pushToast('Moved script back to My Scripts', 'info');
             }}
             onRequestDelete={setScriptPendingDelete}
@@ -1367,7 +1417,12 @@ export default function App() {
             onTogglePublic={(id) => {
               const target = scripts.find((s) => s.id === id);
               if (target) {
-                updateScript(id, { isPublic: !target.isPublic });
+                updateScript(id, { isPublic: !target.isPublic }).catch((err) =>
+                  pushToast(
+                    err instanceof Error ? err.message : 'Updated locally; cloud save failed',
+                    'error'
+                  )
+                );
                 pushToast(
                   target.isPublic ? 'Public link revoked' : 'Public share link activated',
                   'info'
@@ -1377,7 +1432,12 @@ export default function App() {
             onToggleAllowFork={(id) => {
               const target = scripts.find((s) => s.id === id);
               if (target) {
-                updateScript(id, { allowFork: !target.allowFork });
+                updateScript(id, { allowFork: !target.allowFork }).catch((err) =>
+                  pushToast(
+                    err instanceof Error ? err.message : 'Updated locally; cloud save failed',
+                    'error'
+                  )
+                );
                 pushToast(
                   target.allowFork ? 'Community forking disabled' : 'Community forking enabled',
                   'info'

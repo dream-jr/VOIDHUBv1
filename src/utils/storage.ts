@@ -17,6 +17,9 @@ const KEYS = {
   VAULT_HASH: 'voidhub_vault_hash_v1',
   INITIALIZED: 'voidhub_initialized_v1',
   LAST_SYNC: 'voidhub_last_sync_v1',
+  EDITOR_TABS: 'voidhub_editor_tabs_v1',
+  EDITOR_DRAFTS: 'voidhub_editor_drafts_v1',
+  SCRIPT_FOLDERS: 'voidhub_script_folders_v1',
 };
 
 export const DEFAULT_AVATAR_URL = defaultAvatarUrl;
@@ -35,11 +38,16 @@ export const SCRIPT_CATEGORIES: ScriptCategory[] = [
 
 export const DEFAULT_SETTINGS: VoidHubSettings = {
   theme: 'obsidian-violet',
-  editorEngine: 'monaco',
+  editorEngine: 'codemirror',
+  editorTheme: 'voidhub-dark',
   fontSize: 14,
+  fontFamily: 'jetbrains-mono',
   tabSize: 2,
+  indentUsingTabs: false,
   wordWrap: true,
   minimap: false,
+  showLineNumbers: true,
+  autoSave: true,
   autoSnapshot: true,
 };
 
@@ -627,3 +635,68 @@ export function formatRelativeTime(isoDate: string): string {
   if (days < 30) return `${days}d ago`;
   return new Date(isoDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
+
+export interface EditorDraftRecord {
+  title: string;
+  description: string;
+  gameName: string;
+  category: ScriptCategory;
+  tagsRaw: string;
+  code: string;
+  baseUpdatedAt: string;
+  savedAt: string;
+}
+
+export interface ScriptFolderState {
+  folders: string[];
+  assignments: Record<string, string>;
+}
+
+export function loadEditorTabsFromLocal(): string[] {
+  const parsed = safeParse<unknown>(localStorage.getItem(KEYS.EDITOR_TABS), []);
+  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+}
+
+export function saveEditorTabsToLocal(tabIds: string[]): void {
+  try {
+    localStorage.setItem(KEYS.EDITOR_TABS, JSON.stringify(tabIds));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadEditorDraftsFromLocal(): Record<string, EditorDraftRecord> {
+  const parsed = safeParse<unknown>(localStorage.getItem(KEYS.EDITOR_DRAFTS), {});
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  return parsed as Record<string, EditorDraftRecord>;
+}
+
+export function saveEditorDraftsToLocal(drafts: Record<string, EditorDraftRecord>): void {
+  try {
+    localStorage.setItem(KEYS.EDITOR_DRAFTS, JSON.stringify(drafts));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadScriptFoldersFromLocal(): ScriptFolderState {
+  const parsed = safeParse<Partial<ScriptFolderState>>(localStorage.getItem(KEYS.SCRIPT_FOLDERS), {});
+  return {
+    folders: Array.isArray(parsed.folders)
+      ? parsed.folders.filter((f): f is string => typeof f === 'string' && Boolean(f.trim()))
+      : [],
+    assignments:
+      parsed.assignments && typeof parsed.assignments === 'object' && !Array.isArray(parsed.assignments)
+        ? (parsed.assignments as Record<string, string>)
+        : {},
+  };
+}
+
+export function saveScriptFoldersToLocal(state: ScriptFolderState): void {
+  try {
+    localStorage.setItem(KEYS.SCRIPT_FOLDERS, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
