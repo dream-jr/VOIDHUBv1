@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -6,12 +6,43 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
   StudioAnimationClipInfo,
+  StudioDiscoveredMaterialSlot,
   StudioEnvironmentPreset,
+  StudioMaterialConfig,
   StudioModelRecord,
   StudioModelStats,
+  StudioTextureRecord,
 } from '../types/voidhub';
 import { buildBuiltinStudioModel } from '../lib/studio3dShowcase';
 import { loadPrivateModelBinary } from '../lib/modelStorage';
+import { loadTextureAsImageElement } from '../lib/textureStorage';
+import {
+  applyMaterialConfigToRuntime,
+  createThreeTextureFromImage,
+  discoverModelMaterialSlots,
+  exportSceneObjectAsGlb,
+  type DiscoveredMaterialEntry,
+} from '../lib/studio3dMaterials';
+
+export interface StudioPaintSessionProps {
+  enabled: boolean;
+  targetSlotKey: string;
+  paintCanvas: HTMLCanvasElement | null;
+  paintBaseCanvas: HTMLCanvasElement | null;
+  paintActive: boolean;
+  paintRevision: number;
+  tool: 'brush' | 'eraser';
+  color: string;
+  size: number;
+  opacity: number;
+  onCanvasMutated?: () => void;
+  onStrokeEnd?: () => void;
+  onNoUvHit?: () => void;
+}
+
+export interface Studio3DViewportHandle {
+  exportGlb: () => Promise<ArrayBuffer>;
+}
 
 export interface Studio3DViewportProps {
   model: StudioModelRecord;
@@ -24,8 +55,12 @@ export interface Studio3DViewportProps {
   isAnimating: boolean;
   playbackSpeed: number;
   resetCameraTrigger: number;
+  textures: StudioTextureRecord[];
+  materialConfigs: Record<string, StudioMaterialConfig>;
+  paintSession?: StudioPaintSessionProps;
   onLoadingProgress: (percent: number | null, label: string) => void;
   onModelAnalyzed: (stats: StudioModelStats, clips: StudioAnimationClipInfo[]) => void;
+  onMaterialsDiscovered?: (slots: StudioDiscoveredMaterialSlot[]) => void;
   onError: (message: string | null) => void;
 }
 
@@ -207,7 +242,7 @@ function inspectLoadedModel(root: THREE.Object3D, clips: THREE.AnimationClip[], 
   };
 }
 
-export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
+export const Studio3DViewport = forwardRef<Studio3DViewportHandle, Studio3DViewportProps>(({
   model,
   environmentPreset,
   backgroundColor,
@@ -218,15 +253,29 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
   isAnimating,
   playbackSpeed,
   resetCameraTrigger,
+  textures,
+  materialConfigs,
+  paintSession,
   onLoadingProgress,
   onModelAnalyzed,
+  onMaterialsDiscovered,
   onError,
-}) => {
+}, ref) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
   // Mutable refs for zero-teardown reactive updates
-  const callbacksRef = useRef({ onLoadingProgress, onModelAnalyzed, onError });
-  callbacksRef.current = { onLoadingProgress, onModelAnalyzed, onError };
+  const callbacksRef = useRef({
+    onLoadingProgress,
+    onModelAnalyzed,
+    onMaterialsDiscovered,
+    onError,
+  });
+  callbacksRef.current = {
+    onLoadingProgress,
+    onModelAnalyzed,
+    onMaterialsDiscovered,
+    onError,
+  };
 
   const settingsRef = useRef({
     environmentPreset,
@@ -249,6 +298,22 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
     playbackSpeed,
   };
 
+  const materialStateRef = useRef({
+    materialConfigs,
+    paintSession,
+  });
+  materialStateRef.current = {
+    materialConfigs,
+    paintSession,
+  };
+
+  const textureCacheRef = useRef<Map<string, THREE.Texture>>(new Map());
+  const textureLoadingRef = useRef<Set<string>>(new Set());
+  const paintCanvasTexRef = useRef<{
+    canvas: HTMLCanvasElement;
+    tex: THREE.CanvasTexture;
+  } | null>(null);
+
   const runtimeRef = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
@@ -260,6 +325,7 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
     gridHelper: THREE.GridHelper;
     shadowPlane: THREE.Mesh;
     modelHolder: THREE.Group;
+    discoveredMaterials: DiscoveredMaterialEntry[];
     mixer: THREE.AnimationMixer | null;
     clips: THREE.AnimationClip[];
     activeAction: THREE.AnimationAction | null;
@@ -269,9 +335,24 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
     isSoftwareGl: boolean;
     requestRender: () => void;
     applyVisualSettings: () => void;
+    applyAllMaterials: () => void;
     syncAnimationPlayback: () => void;
     resetCamera: () => void;
   } | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      exportGlb: async () => {
+        const rt = runtimeRef.current;
+        if (!rt || rt.modelHolder.children.length === 0) {
+          throw new Error('No 3D model is currently loaded in the viewport.');
+        }
+        return exportSceneObjectAsGlb(rt.modelHolder.children[0]);
+      },
+    }),
+    []
+  );
 
   // 1. Mount isolated WebGL canvas & Three.js engine once
   useEffect(() => {
@@ -559,6 +640,45 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
       requestRender();
     };
 
+    const applyAllMaterials = () => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+
+      const { materialConfigs: configs, paintSession: ps } = materialStateRef.current;
+
+      let activePaintTex: THREE.CanvasTexture | null = null;
+      if (ps?.paintActive && ps.paintCanvas) {
+        if (!paintCanvasTexRef.current || paintCanvasTexRef.current.canvas !== ps.paintCanvas) {
+          paintCanvasTexRef.current?.tex.dispose();
+          const newTex = new THREE.CanvasTexture(ps.paintCanvas);
+          newTex.colorSpace = THREE.SRGBColorSpace;
+          paintCanvasTexRef.current = { canvas: ps.paintCanvas, tex: newTex };
+        }
+        activePaintTex = paintCanvasTexRef.current.tex;
+        activePaintTex.needsUpdate = true;
+      }
+
+      for (const entry of rt.discoveredMaterials) {
+        const slotKey = entry.slot.key;
+        const cfg = configs[slotKey];
+        if (!cfg) continue;
+
+        const appliesPaintHere =
+          Boolean(activePaintTex) &&
+          (ps?.targetSlotKey === '__all__' || ps?.targetSlotKey === slotKey);
+
+        applyMaterialConfigToRuntime(
+          entry,
+          cfg,
+          textureCacheRef.current,
+          appliesPaintHere ? activePaintTex : null
+        );
+      }
+
+      applyWireframeRecursive(modelHolder, settingsRef.current.wireframe);
+      requestRender();
+    };
+
     runtimeRef.current = {
       scene,
       camera,
@@ -570,6 +690,7 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
       gridHelper,
       shadowPlane,
       modelHolder,
+      discoveredMaterials: [],
       mixer: null,
       clips: [],
       activeAction: null,
@@ -579,11 +700,178 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
       isSoftwareGl,
       requestRender,
       applyVisualSettings,
+      applyAllMaterials,
       syncAnimationPlayback,
       resetCamera,
     };
 
     controls.addEventListener('change', requestRender);
+
+    // 3D Raycast Texture Painting Pointer Pipeline
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let activeStrokePointerId: number | null = null;
+    let lastPaintUvPx: { x: number; y: number } | null = null;
+    let lastNoUvToastMs = 0;
+
+    const drawUvPoint = (
+      uv: THREE.Vector2,
+      prevPx: { x: number; y: number } | null,
+      ps: StudioPaintSessionProps
+    ): { x: number; y: number } | null => {
+      const canvas = ps.paintCanvas;
+      if (!canvas) return null;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      const u = ((uv.x % 1) + 1) % 1;
+      const v = ((uv.y % 1) + 1) % 1;
+      const x = u * canvas.width;
+      const y = (1 - v) * canvas.height;
+
+      const radius = Math.max(1, ps.size * 0.5);
+      ctx.save();
+
+      if (ps.tool === 'eraser') {
+        if (ps.paintBaseCanvas) {
+          // Restore from underlying base image snapshot smoothly inside circular clip
+          const steps = prevPx
+            ? Math.max(1, Math.ceil(Math.hypot(x - prevPx.x, y - prevPx.y) / Math.max(1, radius * 0.35)))
+            : 1;
+          for (let s = 0; s <= steps; s++) {
+            const t = steps === 0 ? 1 : s / steps;
+            const ix = prevPx ? prevPx.x + (x - prevPx.x) * t : x;
+            const iy = prevPx ? prevPx.y + (y - prevPx.y) * t : y;
+            ctx.save();
+            ctx.globalAlpha = ps.opacity;
+            ctx.beginPath();
+            ctx.arc(ix, iy, radius, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.drawImage(ps.paintBaseCanvas, 0, 0, canvas.width, canvas.height);
+            ctx.restore();
+          }
+        } else {
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.globalAlpha = ps.opacity;
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.globalAlpha = ps.opacity;
+        ctx.strokeStyle = ps.color;
+        ctx.fillStyle = ps.color;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = ps.size;
+
+        if (prevPx && Math.hypot(x - prevPx.x, y - prevPx.y) < canvas.width * 0.35) {
+          ctx.beginPath();
+          ctx.moveTo(prevPx.x, prevPx.y);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+      return { x, y };
+    };
+
+    const hitPaintableMesh = (clientX: number, clientY: number, ps: StudioPaintSessionProps) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const intersects = raycaster.intersectObjects(modelHolder.children, true);
+      for (const hit of intersects) {
+        const mesh = hit.object as THREE.Mesh;
+        if (!mesh.isMesh) continue;
+        if (ps.targetSlotKey !== '__all__') {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const matchesSlot = mats.some((m) => m.userData?._voidhubSlotKey === ps.targetSlotKey);
+          if (!matchesSlot) continue;
+        }
+        return hit;
+      }
+      return null;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      const ps = materialStateRef.current.paintSession;
+      if (!ps?.enabled || !ps.paintActive || !ps.paintCanvas) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+      const hit = hitPaintableMesh(e.clientX, e.clientY, ps);
+      if (!hit) return;
+
+      if (!hit.uv) {
+        const now = Date.now();
+        if (now - lastNoUvToastMs > 2500) {
+          lastNoUvToastMs = now;
+          ps.onNoUvHit?.();
+        }
+        return;
+      }
+
+      activeStrokePointerId = e.pointerId;
+      controls.enabled = false;
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture issues on synthetic pointers
+      }
+
+      lastPaintUvPx = drawUvPoint(hit.uv, null, ps);
+      if (paintCanvasTexRef.current) {
+        paintCanvasTexRef.current.tex.needsUpdate = true;
+      }
+      ps.onCanvasMutated?.();
+      requestRender();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (activeStrokePointerId !== e.pointerId) return;
+      const ps = materialStateRef.current.paintSession;
+      if (!ps?.enabled || !ps.paintActive || !ps.paintCanvas) return;
+
+      const hit = hitPaintableMesh(e.clientX, e.clientY, ps);
+      if (!hit || !hit.uv) {
+        lastPaintUvPx = null;
+        return;
+      }
+
+      lastPaintUvPx = drawUvPoint(hit.uv, lastPaintUvPx, ps);
+      if (paintCanvasTexRef.current) {
+        paintCanvasTexRef.current.tex.needsUpdate = true;
+      }
+      ps.onCanvasMutated?.();
+      requestRender();
+    };
+
+    const finishPaintStroke = (e: PointerEvent) => {
+      if (activeStrokePointerId !== e.pointerId) return;
+      activeStrokePointerId = null;
+      lastPaintUvPx = null;
+      controls.enabled = true;
+      try {
+        if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+          renderer.domElement.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore capture cleanup
+      }
+      materialStateRef.current.paintSession?.onStrokeEnd?.();
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerup', finishPaintStroke);
+    renderer.domElement.addEventListener('pointercancel', finishPaintStroke);
 
     const resizeObserver = new ResizeObserver((entries) => {
       if (disposed) return;
@@ -607,6 +895,10 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
       window.cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerup', finishPaintStroke);
+      renderer.domElement.removeEventListener('pointercancel', finishPaintStroke);
       controls.removeEventListener('change', requestRender);
       controls.dispose();
 
@@ -616,6 +908,10 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
       disposeObjectSubtree(modelHolder);
       disposeObjectSubtree(gridHelper);
       disposeObjectSubtree(shadowPlane);
+      textureCacheRef.current.forEach((tex) => tex.dispose());
+      textureCacheRef.current.clear();
+      paintCanvasTexRef.current?.tex.dispose();
+      paintCanvasTexRef.current = null;
       contactTex.dispose();
       envMapTexture?.dispose();
       renderer.dispose();
@@ -699,6 +995,10 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
         rt.mixer = new THREE.AnimationMixer(loadedRoot);
       }
 
+      // Discover PBR material slots & real UV coordinates
+      const discovered = discoverModelMaterialSlots(loadedRoot);
+      rt.discoveredMaterials = discovered;
+
       // Compute clean inspection framing
       const targetY = Math.max(0.35, scaledSize.y * 0.48);
       const radius = Math.max(1.1, Math.hypot(scaledSize.x, scaledSize.y, scaledSize.z) * 0.65);
@@ -718,6 +1018,7 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
 
       rt.applyVisualSettings();
       rt.syncAnimationPlayback();
+      rt.applyAllMaterials();
 
       if (!rt.isSoftwareGl) {
         try {
@@ -729,6 +1030,7 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
 
       callbacksRef.current.onError(null);
       callbacksRef.current.onLoadingProgress(null, '');
+      callbacksRef.current.onMaterialsDiscovered?.(discovered.map((d) => d.slot));
       callbacksRef.current.onModelAnalyzed(stats, clipInfos);
     };
 
@@ -840,13 +1142,81 @@ export const Studio3DViewport: React.FC<Studio3DViewportProps> = ({
     }
   }, [resetCameraTrigger]);
 
+  // 6. Sync imported textures cache (dispose deleted textures, load assigned ones lazily)
+  useEffect(() => {
+    let cancelled = false;
+    const validIds = new Set(textures.map((t) => t.id));
+
+    // Dispose removed textures from cache
+    for (const [id, tex] of textureCacheRef.current.entries()) {
+      if (!validIds.has(id)) {
+        tex.dispose();
+        textureCacheRef.current.delete(id);
+      }
+    }
+
+    // Collect referenced texture IDs across current material configs
+    const neededIds = new Set<string>();
+    Object.values(materialConfigs).forEach((cfg) => {
+      Object.values(cfg.maps).forEach((id) => {
+        if (typeof id === 'string' && validIds.has(id)) {
+          neededIds.add(id);
+        }
+      });
+    });
+
+    const missingIds = Array.from(neededIds).filter(
+      (id) => !textureCacheRef.current.has(id) && !textureLoadingRef.current.has(id)
+    );
+
+    if (missingIds.length > 0) {
+      Promise.all(
+        missingIds.map(async (id) => {
+          textureLoadingRef.current.add(id);
+          try {
+            const img = await loadTextureAsImageElement(id);
+            if (!cancelled && img) {
+              const tex = createThreeTextureFromImage(img);
+              textureCacheRef.current.set(id, tex);
+            }
+          } catch {
+            // Ignore unreadable cached texture
+          } finally {
+            textureLoadingRef.current.delete(id);
+          }
+        })
+      ).then(() => {
+        if (!cancelled) {
+          runtimeRef.current?.applyAllMaterials();
+        }
+      });
+    }
+
+    runtimeRef.current?.applyAllMaterials();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    textures,
+    materialConfigs,
+    paintSession?.paintActive,
+    paintSession?.targetSlotKey,
+    paintSession?.paintCanvas,
+    paintSession?.paintRevision,
+  ]);
+
   return (
     <div
       ref={mountRef}
-      className="h-full w-full select-none"
+      className={`h-full w-full select-none ${
+        paintSession?.enabled && paintSession?.paintActive ? 'cursor-crosshair' : ''
+      }`}
       aria-label={`Interactive 3D viewport displaying ${model.name}`}
     />
   );
-};
+});
+
+Studio3DViewport.displayName = 'Studio3DViewport';
 
 export default Studio3DViewport;

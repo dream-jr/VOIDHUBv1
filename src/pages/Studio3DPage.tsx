@@ -1,23 +1,32 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bookmark,
   Box,
   Check,
   ChevronDown,
   ChevronUp,
+  Compass,
   Cuboid,
+  Download,
   Edit3,
   FolderOpen,
   Grid3x3,
+  Image as ImageIcon,
   Info,
+  Layers,
   Loader2,
   Lock,
   Maximize2,
   Minimize2,
+  Paintbrush,
+  Palette,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Sparkles,
   Star,
@@ -30,11 +39,23 @@ import type {
   ModelCategory,
   PersistedStudio3DState,
   StudioAnimationClipInfo,
+  StudioDiscoveredMaterialSlot,
   StudioEnvironmentPreset,
+  StudioMaterialConfig,
+  StudioMaterialPreset,
+  StudioMaterialProject,
   StudioModelRecord,
   StudioModelStats,
+  StudioTextureRecord,
+  StudioUvConfig,
+  TextureFilterMode,
+  TextureMapSlot,
+  TextureWrapMode,
   ToastMessage,
 } from '../types/voidhub';
+import type { Studio3DViewportHandle } from '../components/Studio3DViewport';
+import { Studio3DUvPreview } from '../components/Studio3DUvPreview';
+import { Studio3DTexturePainter } from '../components/Studio3DTexturePainter';
 import {
   BUILTIN_STUDIO_MODELS,
   MODEL_CATEGORIES,
@@ -49,6 +70,22 @@ import {
   stripModelExtension,
   validateAndReadModelFile,
 } from '../lib/modelStorage';
+import {
+  deletePrivateTextureBlob,
+  loadPrivateTextureBlob,
+  loadTextureAsImageElement,
+  savePrivateTextureBlob,
+  stripImageExtension,
+  validateAndReadTextureFile,
+} from '../lib/textureStorage';
+import {
+  BUILTIN_MATERIAL_PRESETS,
+  DEFAULT_UV_CONFIG,
+  TEXTURE_MAP_SLOT_META,
+  applyPresetToMaterialConfig,
+  cloneMaterialConfig,
+  createDefaultMaterialConfig,
+} from '../lib/studio3dPresets';
 
 const LazyStudio3DViewport = React.lazy(() => import('../components/Studio3DViewport'));
 
@@ -74,6 +111,16 @@ const BG_SWATCHES = [
 
 const SPEED_PRESETS = [0.25, 0.5, 1.0, 1.5, 2.0];
 
+type StudioDockTab =
+  | 'materials'
+  | 'textures'
+  | 'uv'
+  | 'paint'
+  | 'presets'
+  | 'animation'
+  | 'environment'
+  | 'info';
+
 export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
   const initial = useRef(loadStudio3DStateFromLocal()).current;
   const [studioState, setStudioState] = useState<PersistedStudio3DState>(initial);
@@ -88,10 +135,39 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
   const [modelStats, setModelStats] = useState<StudioModelStats | null>(null);
   const [clips, setClips] = useState<StudioAnimationClipInfo[]>([]);
 
+  // Material & Texture Studio State
+  const [discoveredSlots, setDiscoveredSlots] = useState<StudioDiscoveredMaterialSlot[]>([]);
+  const [selectedSlotKey, setSelectedSlotKey] = useState<string>('__all__');
+  const [materialConfigs, setMaterialConfigs] = useState<Record<string, StudioMaterialConfig>>({});
+  const [textureUrls, setTextureUrls] = useState<Record<string, string>>({});
+  const [importingTextures, setImportingTextures] = useState(false);
+  const [isDraggingTexture, setIsDraggingTexture] = useState(false);
+  const [activeAssignSlot, setActiveAssignSlot] = useState<TextureMapSlot>('map');
+  const [replaceTextureId, setReplaceTextureId] = useState<string | null>(null);
+  const [uvLockAspect, setUvLockAspect] = useState(true);
+  const [exportingGlb, setExportingGlb] = useState(false);
+
+  // Custom Presets & Projects UI Inputs
+  const [customPresetName, setCustomPresetName] = useState('');
+  const [projectNameInput, setProjectNameInput] = useState('');
+
+  // Texture Painting State (2D + 3D synchronized offscreen canvas)
+  const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const paintBaseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const undoStackRef = useRef<ImageData[]>([]);
+  const redoStackRef = useRef<ImageData[]>([]);
+  const [paintActive, setPaintActive] = useState(false);
+  const [paint3DMode, setPaint3DMode] = useState(false);
+  const [paintRevision, setPaintRevision] = useState(0);
+  const [paintTool, setPaintTool] = useState<'brush' | 'eraser'>('brush');
+  const [paintColor, setPaintColor] = useState('#a855f7');
+  const [paintSize, setPaintSize] = useState(18);
+  const [paintOpacity, setPaintOpacity] = useState(0.95);
+  const [canUndoPaint, setCanUndoPaint] = useState(false);
+  const [canRedoPaint, setCanRedoPaint] = useState(false);
+
   // Dock / UI controls
-  const [activeControlTab, setActiveControlTab] = useState<'animation' | 'environment' | 'info'>(
-    'animation'
-  );
+  const [activeControlTab, setActiveControlTab] = useState<StudioDockTab>('materials');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -105,12 +181,75 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
   const [editNameValue, setEditNameValue] = useState('');
   const [editNotesValue, setEditNotesValue] = useState('');
 
+  const viewportRef = useRef<Studio3DViewportHandle | null>(null);
   const viewportStageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textureFileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTextureInputRef = useRef<HTMLInputElement | null>(null);
+  const textureUrlsRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     saveStudio3DStateToLocal(studioState);
   }, [studioState]);
+
+  // Synchronize private IndexedDB texture thumbnails into memory-safe object URLs
+  useEffect(() => {
+    let cancelled = false;
+    const validIds = new Set(studioState.textures.map((t) => t.id));
+
+    // Revoke removed URLs
+    const nextUrls = { ...textureUrlsRef.current };
+    let changed = false;
+    for (const id of Object.keys(nextUrls)) {
+      if (!validIds.has(id)) {
+        URL.revokeObjectURL(nextUrls[id]);
+        delete nextUrls[id];
+        changed = true;
+      }
+    }
+    if (changed) {
+      textureUrlsRef.current = nextUrls;
+      setTextureUrls(nextUrls);
+    }
+
+    const missing = studioState.textures.filter((t) => !textureUrlsRef.current[t.id]);
+    if (missing.length > 0) {
+      Promise.all(
+        missing.map(async (tex) => {
+          const rec = await loadPrivateTextureBlob(tex.id);
+          if (!rec || cancelled) return null;
+          return { id: tex.id, url: URL.createObjectURL(rec.blob) };
+        })
+      ).then((loaded) => {
+        if (cancelled) {
+          loaded.forEach((entry) => {
+            if (entry) URL.revokeObjectURL(entry.url);
+          });
+          return;
+        }
+        const merged = { ...textureUrlsRef.current };
+        let added = false;
+        loaded.forEach((entry) => {
+          if (entry && !merged[entry.id]) {
+            merged[entry.id] = entry.url;
+            added = true;
+          } else if (entry) {
+            URL.revokeObjectURL(entry.url);
+          }
+        });
+        if (added) {
+          textureUrlsRef.current = merged;
+          setTextureUrls(merged);
+        }
+      });
+    }
+  }, [studioState.textures]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(textureUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
 
   // Listen to native fullscreen exit (e.g., Escape key or Android back button)
   useEffect(() => {
@@ -175,6 +314,567 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
     });
     return map;
   }, [allModels]);
+
+  const ensurePaintBuffers = useCallback(() => {
+    if (!paintCanvasRef.current) {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      paintCanvasRef.current = c;
+    }
+    if (!paintBaseCanvasRef.current) {
+      const b = document.createElement('canvas');
+      b.width = 512;
+      b.height = 512;
+      paintBaseCanvasRef.current = b;
+    }
+    return {
+      canvas: paintCanvasRef.current,
+      base: paintBaseCanvasRef.current,
+    };
+  }, []);
+
+  const seedPaintCanvasFromConfig = useCallback(
+    async (cfg: StudioMaterialConfig | undefined) => {
+      const { canvas, base } = ensurePaintBuffers();
+      const ctx = canvas.getContext('2d');
+      const baseCtx = base.getContext('2d');
+      if (!ctx || !baseCtx) return;
+
+      const fillHex = cfg?.baseColor || '#8b5cf6';
+      baseCtx.clearRect(0, 0, base.width, base.height);
+      baseCtx.fillStyle = fillHex;
+      baseCtx.fillRect(0, 0, base.width, base.height);
+
+      const mapId = cfg?.maps.map;
+      if (typeof mapId === 'string' && mapId) {
+        const img = await loadTextureAsImageElement(mapId);
+        if (img) {
+          baseCtx.drawImage(img, 0, 0, base.width, base.height);
+        }
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(base, 0, 0);
+
+      try {
+        const initialShot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        undoStackRef.current = [initialShot];
+        redoStackRef.current = [];
+        setCanUndoPaint(false);
+        setCanRedoPaint(false);
+      } catch {
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+      }
+      setPaintRevision((r) => r + 1);
+    },
+    [ensurePaintBuffers]
+  );
+
+  const handleMaterialsDiscovered = useCallback(
+    (slots: StudioDiscoveredMaterialSlot[]) => {
+      setDiscoveredSlots(slots);
+      setSelectedSlotKey('__all__');
+      const defaultsMap: Record<string, StudioMaterialConfig> = {};
+      slots.forEach((slot) => {
+        defaultsMap[slot.key] = cloneMaterialConfig(slot.defaults);
+      });
+      setMaterialConfigs(defaultsMap);
+      setPaintActive(false);
+      setPaint3DMode(false);
+      void seedPaintCanvasFromConfig(slots[0]?.defaults);
+    },
+    [seedPaintCanvasFromConfig]
+  );
+
+  const activeSlotInfo = useMemo(() => {
+    if (discoveredSlots.length === 0) return null;
+    if (selectedSlotKey === '__all__') {
+      const anyUv = discoveredSlots.some((s) => s.hasUvs);
+      const mergedTris: number[] = [];
+      let totalUvCount = 0;
+      for (const s of discoveredSlots) {
+        totalUvCount += s.uvCoverageCount;
+        for (let i = 0; i < s.uvTriangles.length && mergedTris.length < 4500 * 6; i++) {
+          mergedTris.push(s.uvTriangles[i]);
+        }
+      }
+      return {
+        key: '__all__',
+        name: `All Materials (${discoveredSlots.length})`,
+        hasUvs: anyUv,
+        uvCoverageCount: totalUvCount,
+        uvTriangles: mergedTris,
+        embeddedSlots: discoveredSlots[0].embeddedSlots,
+      };
+    }
+    return discoveredSlots.find((s) => s.key === selectedSlotKey) || discoveredSlots[0];
+  }, [discoveredSlots, selectedSlotKey]);
+
+  const currentMaterialConfig = useMemo<StudioMaterialConfig>(() => {
+    if (selectedSlotKey === '__all__') {
+      const firstKey = discoveredSlots[0]?.key;
+      return (firstKey && materialConfigs[firstKey]) || createDefaultMaterialConfig();
+    }
+    return (
+      materialConfigs[selectedSlotKey] ||
+      (discoveredSlots[0]?.key && materialConfigs[discoveredSlots[0].key]) ||
+      createDefaultMaterialConfig()
+    );
+  }, [discoveredSlots, materialConfigs, selectedSlotKey]);
+
+  const updateTargetMaterialConfigs = useCallback(
+    (updater: (prev: StudioMaterialConfig, slotKey: string) => StudioMaterialConfig) => {
+      setMaterialConfigs((prevMap) => {
+        const nextMap = { ...prevMap };
+        if (selectedSlotKey === '__all__') {
+          discoveredSlots.forEach((slot) => {
+            const base = prevMap[slot.key] || cloneMaterialConfig(slot.defaults);
+            nextMap[slot.key] = updater(base, slot.key);
+          });
+        } else {
+          const slot = discoveredSlots.find((s) => s.key === selectedSlotKey);
+          if (slot) {
+            const base = prevMap[slot.key] || cloneMaterialConfig(slot.defaults);
+            nextMap[slot.key] = updater(base, slot.key);
+          }
+        }
+        return nextMap;
+      });
+    },
+    [discoveredSlots, selectedSlotKey]
+  );
+
+  const handleSelectMaterialSlot = (slotKey: string) => {
+    setSelectedSlotKey(slotKey);
+    const cfg =
+      slotKey === '__all__'
+        ? discoveredSlots[0] && materialConfigs[discoveredSlots[0].key]
+        : materialConfigs[slotKey];
+    void seedPaintCanvasFromConfig(cfg);
+  };
+
+  const handleResetMaterial = () => {
+    if (discoveredSlots.length === 0) return;
+    setMaterialConfigs((prevMap) => {
+      const next = { ...prevMap };
+      if (selectedSlotKey === '__all__') {
+        discoveredSlots.forEach((slot) => {
+          next[slot.key] = cloneMaterialConfig(slot.defaults);
+        });
+      } else {
+        const slot = discoveredSlots.find((s) => s.key === selectedSlotKey);
+        if (slot) {
+          next[slot.key] = cloneMaterialConfig(slot.defaults);
+        }
+      }
+      return next;
+    });
+    setPaintActive(false);
+    setPaint3DMode(false);
+    const targetDefault =
+      selectedSlotKey === '__all__'
+        ? discoveredSlots[0]?.defaults
+        : discoveredSlots.find((s) => s.key === selectedSlotKey)?.defaults;
+    void seedPaintCanvasFromConfig(targetDefault);
+    onToast(
+      selectedSlotKey === '__all__'
+        ? 'Reset all materials to original defaults'
+        : 'Reset selected material to default',
+      'info'
+    );
+  };
+
+  const handleImportTextures = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setImportingTextures(true);
+    let importedCount = 0;
+
+    for (const file of files) {
+      try {
+        const validated = await validateAndReadTextureFile(file);
+        const texId = createId('tex3d');
+        await savePrivateTextureBlob(
+          texId,
+          file.name,
+          validated.mimeType,
+          validated.width,
+          validated.height,
+          validated.blob
+        );
+
+        const rec: StudioTextureRecord = {
+          id: texId,
+          name: stripImageExtension(file.name),
+          fileName: file.name,
+          mimeType: validated.mimeType,
+          size: validated.size,
+          width: validated.width,
+          height: validated.height,
+          createdAt: new Date().toISOString(),
+          source: 'import',
+        };
+
+        setStudioState((prev) => ({
+          ...prev,
+          textures: [rec, ...prev.textures],
+        }));
+        importedCount++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `Failed to import texture "${file.name}".`;
+        onToast(msg, 'error');
+      }
+    }
+
+    setImportingTextures(false);
+    if (importedCount > 0) {
+      onToast(
+        importedCount === 1
+          ? 'Imported texture into private library'
+          : `Imported ${importedCount} textures into private library`,
+        'success'
+      );
+    }
+  };
+
+  const handleReplaceTextureFile = async (textureId: string, file: File) => {
+    try {
+      const validated = await validateAndReadTextureFile(file);
+      await savePrivateTextureBlob(
+        textureId,
+        file.name,
+        validated.mimeType,
+        validated.width,
+        validated.height,
+        validated.blob
+      );
+
+      // Refresh object URL so previews & viewport pick up the new blob
+      if (textureUrlsRef.current[textureId]) {
+        URL.revokeObjectURL(textureUrlsRef.current[textureId]);
+        delete textureUrlsRef.current[textureId];
+      }
+      const nextUrl = URL.createObjectURL(validated.blob);
+      textureUrlsRef.current = { ...textureUrlsRef.current, [textureId]: nextUrl };
+      setTextureUrls({ ...textureUrlsRef.current });
+
+      setStudioState((prev) => ({
+        ...prev,
+        textures: prev.textures.map((t) =>
+          t.id === textureId
+            ? {
+                ...t,
+                name: stripImageExtension(file.name),
+                fileName: file.name,
+                mimeType: validated.mimeType,
+                size: validated.size,
+                width: validated.width,
+                height: validated.height,
+              }
+            : t
+        ),
+      }));
+      onToast('Texture replaced and updated live', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to replace texture.';
+      onToast(msg, 'error');
+    } finally {
+      setReplaceTextureId(null);
+    }
+  };
+
+  const handleDeleteTexture = async (tex: StudioTextureRecord) => {
+    await deletePrivateTextureBlob(tex.id);
+
+    setMaterialConfigs((prevMap) => {
+      const next = { ...prevMap };
+      Object.keys(next).forEach((key) => {
+        const cfg = cloneMaterialConfig(next[key]);
+        let modified = false;
+        (Object.keys(cfg.maps) as TextureMapSlot[]).forEach((slot) => {
+          if (cfg.maps[slot] === tex.id) {
+            delete cfg.maps[slot];
+            modified = true;
+          }
+        });
+        if (modified) next[key] = cfg;
+      });
+      return next;
+    });
+
+    setStudioState((prev) => ({
+      ...prev,
+      textures: prev.textures.filter((t) => t.id !== tex.id),
+    }));
+    onToast(`Removed texture "${tex.name}"`, 'info');
+  };
+
+  const handleAssignTextureSlot = (slot: TextureMapSlot, textureId: string | null | undefined) => {
+    updateTargetMaterialConfigs((prev) => {
+      const next = cloneMaterialConfig(prev);
+      if (textureId === undefined) {
+        delete next.maps[slot];
+      } else {
+        next.maps[slot] = textureId;
+      }
+      return next;
+    });
+    if (slot === 'map' && typeof textureId === 'string') {
+      // Also update underlying paint base layer so painting aligns nicely
+      setTimeout(() => {
+        void seedPaintCanvasFromConfig({
+          ...currentMaterialConfig,
+          maps: { ...currentMaterialConfig.maps, map: textureId },
+        });
+      }, 0);
+    }
+  };
+
+  const handleUpdateUv = (patch: Partial<StudioUvConfig>) => {
+    updateTargetMaterialConfigs((prev) => ({
+      ...cloneMaterialConfig(prev),
+      uv: {
+        ...prev.uv,
+        ...patch,
+      },
+    }));
+  };
+
+  const handleCommitPaintStroke = useCallback(() => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    try {
+      const snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const stack = undoStackRef.current;
+      stack.push(snapshot);
+      if (stack.length > 25) {
+        stack.shift();
+      }
+      redoStackRef.current = [];
+      setCanUndoPaint(stack.length > 1);
+      setCanRedoPaint(false);
+    } catch {
+      // Ignore canvas readback errors
+    }
+    setPaintRevision((r) => r + 1);
+  }, []);
+
+  const handleUndoPaint = () => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas || undoStackRef.current.length <= 1) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const current = undoStackRef.current.pop();
+    if (current) redoStackRef.current.push(current);
+    const previous = undoStackRef.current[undoStackRef.current.length - 1];
+    if (previous) {
+      ctx.putImageData(previous, 0, 0);
+    }
+    setCanUndoPaint(undoStackRef.current.length > 1);
+    setCanRedoPaint(redoStackRef.current.length > 0);
+    setPaintRevision((r) => r + 1);
+  };
+
+  const handleRedoPaint = () => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas || redoStackRef.current.length === 0) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const restored = redoStackRef.current.pop();
+    if (restored) {
+      undoStackRef.current.push(restored);
+      ctx.putImageData(restored, 0, 0);
+    }
+    setCanUndoPaint(undoStackRef.current.length > 1);
+    setCanRedoPaint(redoStackRef.current.length > 0);
+    setPaintRevision((r) => r + 1);
+  };
+
+  const handleSavePaintedTexture = async () => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas) return;
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/png')
+    );
+    if (!blob) {
+      onToast('Unable to encode painted PNG texture.', 'error');
+      return;
+    }
+
+    const texId = createId('texpaint');
+    const cleanName = `${activeModel.name} Paint ${new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    })}`;
+    const fileName = `${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.png`;
+    await savePrivateTextureBlob(texId, fileName, 'image/png', canvas.width, canvas.height, blob);
+
+    const record: StudioTextureRecord = {
+      id: texId,
+      name: cleanName,
+      fileName,
+      mimeType: 'image/png',
+      size: blob.size,
+      width: canvas.width,
+      height: canvas.height,
+      createdAt: new Date().toISOString(),
+      source: 'painted',
+    };
+
+    setStudioState((prev) => ({
+      ...prev,
+      textures: [record, ...prev.textures],
+    }));
+
+    updateTargetMaterialConfigs((prev) => {
+      const next = cloneMaterialConfig(prev);
+      next.maps.map = texId;
+      next.paintedTextureId = texId;
+      return next;
+    });
+    setPaintActive(false);
+    setPaint3DMode(false);
+    onToast('Saved painted texture and applied it to Base Color', 'success');
+  };
+
+  const handleApplyPreset = (preset: StudioMaterialPreset) => {
+    updateTargetMaterialConfigs((prev) => applyPresetToMaterialConfig(prev, preset));
+    onToast(`Applied "${preset.name}" preset`, 'success');
+  };
+
+  const handleSaveCustomPreset = () => {
+    const name = customPresetName.trim();
+    if (!name) {
+      onToast('Enter a name for your custom material preset.', 'error');
+      return;
+    }
+    const cfg = currentMaterialConfig;
+    const newPreset: StudioMaterialPreset = {
+      id: createId('matpreset'),
+      name,
+      category: 'custom',
+      description: `Saved from ${activeSlotInfo?.name || activeModel.name}`,
+      swatchColor: cfg.baseColor,
+      config: {
+        baseColor: cfg.baseColor,
+        metalness: cfg.metalness,
+        roughness: cfg.roughness,
+        opacity: cfg.opacity,
+        transparent: cfg.transparent,
+        alphaTest: cfg.alphaTest,
+        emissiveColor: cfg.emissiveColor,
+        emissiveIntensity: cfg.emissiveIntensity,
+        doubleSided: cfg.doubleSided,
+        normalScale: cfg.normalScale,
+        aoMapIntensity: cfg.aoMapIntensity,
+      },
+    };
+    setStudioState((prev) => ({
+      ...prev,
+      customPresets: [newPreset, ...prev.customPresets],
+    }));
+    setCustomPresetName('');
+    onToast(`Saved custom preset "${name}"`, 'success');
+  };
+
+  const handleSaveMaterialProject = () => {
+    const rawName =
+      projectNameInput.trim() || `${activeModel.name} Setup (${studioState.savedProjects.length + 1})`;
+    const now = new Date().toISOString();
+    const clonedSlots: Record<string, StudioMaterialConfig> = {};
+    Object.entries(materialConfigs).forEach(([k, v]) => {
+      clonedSlots[k] = cloneMaterialConfig(v);
+    });
+
+    const project: StudioMaterialProject = {
+      id: createId('matproj'),
+      name: rawName,
+      modelId: activeModel.id,
+      modelName: activeModel.name,
+      slotConfigs: clonedSlots,
+      activeSlotKey: selectedSlotKey,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setStudioState((prev) => ({
+      ...prev,
+      savedProjects: [project, ...prev.savedProjects.slice(0, 29)],
+    }));
+    setProjectNameInput('');
+    onToast(`Saved material project "${rawName}"`, 'success');
+  };
+
+  const handleLoadMaterialProject = (project: StudioMaterialProject) => {
+    if (project.modelId !== activeModel.id) {
+      const targetModel = allModels.find((m) => m.id === project.modelId);
+      if (targetModel) {
+        onToast(
+          `Switch to "${targetModel.name}" first or apply matching slots on current model.`,
+          'info'
+        );
+      }
+    }
+
+    setMaterialConfigs((prevMap) => {
+      const next: Record<string, StudioMaterialConfig> = { ...prevMap };
+      discoveredSlots.forEach((slot, index) => {
+        if (project.slotConfigs[slot.key]) {
+          next[slot.key] = cloneMaterialConfig(project.slotConfigs[slot.key]);
+        } else {
+          // Positional fallback if loading a saved material config onto another compatible mesh
+          const projEntries = Object.values(project.slotConfigs);
+          if (projEntries[index]) {
+            next[slot.key] = cloneMaterialConfig(projEntries[index]);
+          }
+        }
+      });
+      return next;
+    });
+    if (
+      project.activeSlotKey === '__all__' ||
+      discoveredSlots.some((s) => s.key === project.activeSlotKey)
+    ) {
+      setSelectedSlotKey(project.activeSlotKey);
+    }
+    onToast(`Loaded material project "${project.name}"`, 'success');
+  };
+
+  const handleExportModifiedGlb = async () => {
+    if (!viewportRef.current) {
+      onToast('3D viewport is still initializing.', 'error');
+      return;
+    }
+    setExportingGlb(true);
+    try {
+      const buffer = await viewportRef.current.exportGlb();
+      const blob = new Blob([buffer], { type: 'model/gltf-binary' });
+      const url = URL.createObjectURL(blob);
+      const safeName =
+        activeModel.name
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '') || 'voidhub_model';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}_textured.glb`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onToast(`Exported ${safeName}_textured.glb (${formatBytes(blob.size)})`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to export modified .glb model.';
+      onToast(msg, 'error');
+    } finally {
+      setExportingGlb(false);
+    }
+  };
 
   const handleSelectModel = useCallback((model: StudioModelRecord) => {
     setSelectedClipIndex(0);
@@ -372,6 +1072,16 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
     onToast(`Deleted "${model.name}" from local storage`, 'info');
   };
 
+  const allPresets = useMemo(
+    () => [...studioState.customPresets, ...BUILTIN_MATERIAL_PRESETS],
+    [studioState.customPresets]
+  );
+
+  const activeAlbedoPreviewUrl = useMemo(() => {
+    const id = currentMaterialConfig.maps.map;
+    return typeof id === 'string' && textureUrls[id] ? textureUrls[id] : null;
+  }, [currentMaterialConfig.maps.map, textureUrls]);
+
   return (
     <div className="space-y-6">
       <input
@@ -388,6 +1098,35 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
         }}
       />
 
+      <input
+        ref={textureFileInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleImportTextures(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      <input
+        ref={replaceTextureInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          const targetId = replaceTextureId;
+          const file = e.target.files?.[0];
+          if (targetId && file) {
+            void handleReplaceTextureFile(targetId, file);
+          }
+          e.target.value = '';
+        }}
+      />
+
       {/* Page Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -395,15 +1134,43 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
             VOIDHUB 3D Studio
           </h1>
           <p className="mt-1 text-sm text-[var(--vh-text-muted)]">
-            Private workspace to inspect GLB & GLTF models, animations, lighting, and custom collections.
+            PBR Material &amp; Texture Editing Workspace for GLB, GLTF, and built-in studio assets.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 rounded-xl border border-[var(--vh-border)] bg-white/[0.03] px-3 py-2 text-xs text-[var(--vh-text-muted)]">
             <Lock className="h-3.5 w-3.5 text-violet-400" />
             <span>Private Local Storage</span>
           </div>
+
+          <button
+            type="button"
+            disabled={importingTextures}
+            onClick={() => textureFileInputRef.current?.click()}
+            className="flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--vh-border-strong)] bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/15 disabled:opacity-60"
+          >
+            {importingTextures ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <ImageIcon className="h-4 w-4 text-violet-300" />
+            )}
+            <span>Import Texture</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exportingGlb || loadingProgress !== null}
+            onClick={() => void handleExportModifiedGlb()}
+            className="flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--vh-border-strong)] bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-[var(--vh-text)] hover:bg-violet-500/15 disabled:opacity-60"
+          >
+            {exportingGlb ? (
+              <Loader2 className="h-4 w-4 animate-spin text-violet-300" />
+            ) : (
+              <Download className="h-4 w-4 text-violet-300" />
+            )}
+            <span>Export .GLB</span>
+          </button>
 
           <button
             type="button"
@@ -444,6 +1211,33 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
           </div>
 
           <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (!paintActive) {
+                  setPaintActive(true);
+                  setPaint3DMode(true);
+                  setActiveControlTab('paint');
+                  setDockCollapsed(false);
+                } else {
+                  setPaint3DMode((v) => !v);
+                }
+              }}
+              aria-pressed={paintActive && paint3DMode}
+              title="Toggle Direct 3D Mesh Painting"
+              aria-label="Toggle 3D texture paint mode"
+              className={`flex min-h-[42px] min-w-[42px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+                paintActive && paint3DMode
+                  ? 'border-fuchsia-400/70 bg-fuchsia-600/30 text-fuchsia-100'
+                  : 'border-white/15 bg-[#0d0917]/90 text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Paintbrush className="h-4 w-4" />
+              <span className="hidden sm:inline">
+                {paintActive && paint3DMode ? '3D Paint ON' : '3D Paint'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setResetCameraTrigger((n) => n + 1)}
@@ -524,6 +1318,7 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
             }
           >
             <LazyStudio3DViewport
+              ref={viewportRef}
               model={activeModel}
               environmentPreset={studioState.environmentPreset}
               backgroundColor={studioState.backgroundColor}
@@ -534,8 +1329,30 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
               isAnimating={isAnimating}
               playbackSpeed={studioState.playbackSpeed}
               resetCameraTrigger={resetCameraTrigger}
+              textures={studioState.textures}
+              materialConfigs={materialConfigs}
+              paintSession={{
+                enabled: paint3DMode,
+                targetSlotKey: selectedSlotKey,
+                paintCanvas: paintCanvasRef.current,
+                paintBaseCanvas: paintBaseCanvasRef.current,
+                paintActive,
+                paintRevision,
+                tool: paintTool,
+                color: paintColor,
+                size: paintSize,
+                opacity: paintOpacity,
+                onCanvasMutated: () => setPaintRevision((r) => r + 1),
+                onStrokeEnd: handleCommitPaintStroke,
+                onNoUvHit: () =>
+                  onToast(
+                    'Selected mesh has no UV coordinates—3D painting requires UV mapping.',
+                    'error'
+                  ),
+              }}
               onLoadingProgress={handleLoadingProgress}
               onModelAnalyzed={handleModelAnalyzed}
+              onMaterialsDiscovered={handleMaterialsDiscovered}
               onError={setViewerError}
             />
           </Suspense>
@@ -608,12 +1425,17 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
         {!isFullscreen && (
           <div className="border-t border-[var(--vh-border)] bg-[var(--vh-bg-elevated)]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--vh-border)] px-3 py-2 sm:px-4">
-              <div className="flex items-center gap-1">
+              <div className="flex max-w-full flex-1 items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
                 {(
                   [
+                    { id: 'materials', label: 'Materials', icon: Palette, badge: discoveredSlots.length },
+                    { id: 'textures', label: 'Textures', icon: ImageIcon, badge: studioState.textures.length },
+                    { id: 'uv', label: 'UV & Map', icon: Compass },
+                    { id: 'paint', label: 'Paint', icon: Paintbrush },
+                    { id: 'presets', label: 'Presets & Save', icon: Layers },
                     { id: 'animation', label: 'Animations', icon: Play, badge: clips.length },
-                    { id: 'environment', label: 'Lighting & Scene', icon: Sun },
-                    { id: 'info', label: 'Model Info', icon: Info },
+                    { id: 'environment', label: 'Lighting', icon: Sun },
+                    { id: 'info', label: 'Info', icon: Info },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
@@ -626,7 +1448,7 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
                         setActiveControlTab(tab.id);
                         setDockCollapsed(false);
                       }}
-                      className={`flex min-h-[40px] items-center gap-2 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                      className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
                         active
                           ? 'bg-[var(--vh-accent)]/20 text-violet-200 border border-[var(--vh-border-strong)]'
                           : 'text-[var(--vh-text-muted)] border border-transparent hover:bg-white/5 hover:text-[var(--vh-text)]'
@@ -648,7 +1470,7 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
                 type="button"
                 onClick={() => setDockCollapsed((v) => !v)}
                 aria-label={dockCollapsed ? 'Expand controls dock' : 'Collapse controls dock'}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-[var(--vh-text-muted)] hover:bg-white/5 hover:text-[var(--vh-text)]"
+                className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-[var(--vh-text-muted)] hover:bg-white/5 hover:text-[var(--vh-text)]"
               >
                 {dockCollapsed ? (
                   <>
@@ -665,7 +1487,970 @@ export const Studio3DPage: React.FC<Studio3DPageProps> = ({ onToast }) => {
             </div>
 
             {!dockCollapsed && (
-              <div className="p-4 sm:p-5">
+              <div className="p-4 sm:p-5 space-y-4">
+                {/* Shared Material Target Selector Bar for Material/Texture/UV/Paint/Presets */}
+                {(['materials', 'textures', 'uv', 'paint', 'presets'] as StudioDockTab[]).includes(
+                  activeControlTab
+                ) &&
+                  discoveredSlots.length > 0 && (
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--vh-border)] bg-white/[0.02] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vh-text-subtle)]">
+                          Target Material
+                        </span>
+                        <select
+                          value={selectedSlotKey}
+                          onChange={(e) => handleSelectMaterialSlot(e.target.value)}
+                          aria-label="Select target material slot"
+                          className="min-h-[38px] max-w-full rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg)] px-3 text-xs font-semibold text-[var(--vh-text)] focus:border-[var(--vh-accent)] focus:outline-none"
+                        >
+                          <option value="__all__">
+                            All Materials ({discoveredSlots.length} slots)
+                          </option>
+                          {discoveredSlots.map((slot) => (
+                            <option key={slot.key} value={slot.key}>
+                              {slot.name} ({slot.meshCount} {slot.meshCount === 1 ? 'mesh' : 'meshes'})
+                            </option>
+                          ))}
+                        </select>
+                        {activeSlotInfo && (
+                          <span className="font-mono text-[11px] text-violet-300">
+                            {activeSlotInfo.hasUvs ? 'UV Ready' : 'No UVs'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleResetMaterial}
+                          className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--vh-border)] px-3 text-xs font-medium text-[var(--vh-text-muted)] hover:bg-white/5 hover:text-white"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Reset Material</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                {/* TAB A: MATERIAL EDITOR */}
+                {activeControlTab === 'materials' && (
+                  <div className="space-y-4">
+                    {discoveredSlots.length === 0 ? (
+                      <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-4 text-xs text-[var(--vh-text-muted)]">
+                        No editable standard PBR materials detected on this asset yet.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                        {/* Base Color & Emissive & Options */}
+                        <div className="space-y-3 lg:col-span-5">
+                          <div className="flex items-center justify-between rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5">
+                            <div>
+                              <div className="text-xs font-semibold text-[var(--vh-text)]">
+                                Base Color
+                              </div>
+                              <div className="font-mono text-[11px] text-[var(--vh-text-subtle)] uppercase">
+                                {currentMaterialConfig.baseColor}
+                              </div>
+                            </div>
+                            <input
+                              type="color"
+                              value={currentMaterialConfig.baseColor}
+                              onChange={(e) =>
+                                updateTargetMaterialConfigs((prev) => ({
+                                  ...cloneMaterialConfig(prev),
+                                  baseColor: e.target.value,
+                                }))
+                              }
+                              aria-label="Material base color"
+                              className="h-10 w-14 cursor-pointer rounded-xl border border-white/20 bg-transparent p-0.5"
+                            />
+                          </div>
+
+                          <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <div>
+                                <div className="text-xs font-semibold text-[var(--vh-text)]">
+                                  Emissive Color &amp; Glow
+                                </div>
+                                <div className="font-mono text-[11px] text-[var(--vh-text-subtle)] uppercase">
+                                  {currentMaterialConfig.emissiveColor}
+                                </div>
+                              </div>
+                              <input
+                                type="color"
+                                value={currentMaterialConfig.emissiveColor}
+                                onChange={(e) =>
+                                  updateTargetMaterialConfigs((prev) => ({
+                                    ...cloneMaterialConfig(prev),
+                                    emissiveColor: e.target.value,
+                                  }))
+                                }
+                                aria-label="Material emissive color"
+                                className="h-9 w-12 cursor-pointer rounded-xl border border-white/20 bg-transparent p-0.5"
+                              />
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-[var(--vh-text-muted)]">
+                                  Emissive Intensity
+                                </span>
+                                <span className="font-mono text-violet-300 tabular-nums">
+                                  {currentMaterialConfig.emissiveIntensity.toFixed(2)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={4}
+                                step={0.05}
+                                value={currentMaterialConfig.emissiveIntensity}
+                                onChange={(e) =>
+                                  updateTargetMaterialConfigs((prev) => ({
+                                    ...cloneMaterialConfig(prev),
+                                    emissiveIntensity: Number(e.target.value),
+                                  }))
+                                }
+                                aria-label="Emissive intensity"
+                                className="vh-slider mt-2 w-full"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Transparency & Double-Sided */}
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateTargetMaterialConfigs((prev) => ({
+                                  ...cloneMaterialConfig(prev),
+                                  transparent: !prev.transparent,
+                                }))
+                              }
+                              aria-pressed={currentMaterialConfig.transparent}
+                              className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                                currentMaterialConfig.transparent
+                                  ? 'border-violet-400/60 bg-[var(--vh-accent)]/20 text-white'
+                                  : 'border-[var(--vh-border)] bg-white/[0.02] text-[var(--vh-text-muted)] hover:text-white'
+                              }`}
+                            >
+                              <span>Transparent</span>
+                              <span>{currentMaterialConfig.transparent ? 'ON' : 'OFF'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateTargetMaterialConfigs((prev) => ({
+                                  ...cloneMaterialConfig(prev),
+                                  doubleSided: !prev.doubleSided,
+                                }))
+                              }
+                              aria-pressed={currentMaterialConfig.doubleSided}
+                              className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                                currentMaterialConfig.doubleSided
+                                  ? 'border-violet-400/60 bg-[var(--vh-accent)]/20 text-white'
+                                  : 'border-[var(--vh-border)] bg-white/[0.02] text-[var(--vh-text-muted)] hover:text-white'
+                              }`}
+                            >
+                              <span>Double-Sided</span>
+                              <span>{currentMaterialConfig.doubleSided ? 'ON' : 'OFF'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* PBR Sliders + Quick Presets */}
+                        <div className="space-y-3 lg:col-span-7">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5">
+                              <div className="flex items-center justify-between text-xs font-medium">
+                                <span className="text-[var(--vh-text)]">Metallic</span>
+                                <span className="font-mono text-violet-300 tabular-nums">
+                                  {Math.round(currentMaterialConfig.metalness * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.01}
+                                value={currentMaterialConfig.metalness}
+                                onChange={(e) =>
+                                  updateTargetMaterialConfigs((prev) => ({
+                                    ...cloneMaterialConfig(prev),
+                                    metalness: Number(e.target.value),
+                                  }))
+                                }
+                                aria-label="Material metallic"
+                                className="vh-slider mt-2.5 w-full"
+                              />
+                            </div>
+
+                            <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5">
+                              <div className="flex items-center justify-between text-xs font-medium">
+                                <span className="text-[var(--vh-text)]">Roughness</span>
+                                <span className="font-mono text-violet-300 tabular-nums">
+                                  {Math.round(currentMaterialConfig.roughness * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.01}
+                                value={currentMaterialConfig.roughness}
+                                onChange={(e) =>
+                                  updateTargetMaterialConfigs((prev) => ({
+                                    ...cloneMaterialConfig(prev),
+                                    roughness: Number(e.target.value),
+                                  }))
+                                }
+                                aria-label="Material roughness"
+                                className="vh-slider mt-2.5 w-full"
+                              />
+                            </div>
+
+                            <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5">
+                              <div className="flex items-center justify-between text-xs font-medium">
+                                <span className="text-[var(--vh-text)]">Opacity</span>
+                                <span className="font-mono text-violet-300 tabular-nums">
+                                  {Math.round(currentMaterialConfig.opacity * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.05}
+                                max={1}
+                                step={0.01}
+                                value={currentMaterialConfig.opacity}
+                                onChange={(e) => {
+                                  const nextOpacity = Number(e.target.value);
+                                  updateTargetMaterialConfigs((prev) => ({
+                                    ...cloneMaterialConfig(prev),
+                                    opacity: nextOpacity,
+                                    transparent: nextOpacity < 1 ? true : prev.transparent,
+                                  }));
+                                }}
+                                aria-label="Material opacity"
+                                className="vh-slider mt-2.5 w-full"
+                              />
+                            </div>
+
+                            <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5">
+                              <div className="flex items-center justify-between text-xs font-medium">
+                                <span className="text-[var(--vh-text)]">Alpha Cutoff</span>
+                                <span className="font-mono text-violet-300 tabular-nums">
+                                  {currentMaterialConfig.alphaTest.toFixed(2)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={0.95}
+                                step={0.01}
+                                value={currentMaterialConfig.alphaTest}
+                                onChange={(e) =>
+                                  updateTargetMaterialConfigs((prev) => ({
+                                    ...cloneMaterialConfig(prev),
+                                    alphaTest: Number(e.target.value),
+                                  }))
+                                }
+                                aria-label="Material alpha test cutoff"
+                                className="vh-slider mt-2.5 w-full"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Quick Built-in Material Presets Strip */}
+                          <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--vh-text-subtle)]">
+                              Quick Material Presets
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {BUILTIN_MATERIAL_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() => handleApplyPreset(preset)}
+                                  className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[var(--vh-border)] bg-white/[0.03] px-2.5 text-xs font-medium text-[var(--vh-text)] hover:border-violet-400/60 hover:bg-violet-500/15"
+                                >
+                                  <span
+                                    className="h-3 w-3 rounded-full border border-white/25"
+                                    style={{ backgroundColor: preset.swatchColor }}
+                                  />
+                                  <span>{preset.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB B: TEXTURE MAP SLOTS & PRIVATE TEXTURE IMPORTER */}
+                {activeControlTab === 'textures' && (
+                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                    {/* 6 PBR Map Slots */}
+                    <div className="space-y-3 lg:col-span-6">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-[var(--vh-text-subtle)]">
+                          PBR Texture Map Slots
+                        </div>
+                        <span className="text-[11px] text-violet-300">
+                          Click a slot, then pick a texture
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {TEXTURE_MAP_SLOT_META.map((meta) => {
+                          const assignedId = currentMaterialConfig.maps[meta.slot];
+                          const assignedRecord =
+                            typeof assignedId === 'string'
+                              ? studioState.textures.find((t) => t.id === assignedId)
+                              : null;
+                          const isEmbeddedKept =
+                            assignedId === undefined &&
+                            activeSlotInfo?.embeddedSlots.includes(meta.slot);
+                          const isCleared = assignedId === null;
+                          const isSelectedSlot = activeAssignSlot === meta.slot;
+                          const previewUrl =
+                            assignedRecord && textureUrls[assignedRecord.id]
+                              ? textureUrls[assignedRecord.id]
+                              : null;
+
+                          return (
+                            <div
+                              key={meta.slot}
+                              onClick={() => setActiveAssignSlot(meta.slot)}
+                              className={`cursor-pointer rounded-xl border p-2.5 transition-colors ${
+                                isSelectedSlot
+                                  ? 'border-violet-400/70 bg-violet-500/12'
+                                  : 'border-[var(--vh-border)] bg-white/[0.02] hover:border-[var(--vh-border-strong)]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#080510]">
+                                  {previewUrl ? (
+                                    <img
+                                      src={previewUrl}
+                                      alt={assignedRecord?.name || meta.label}
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <ImageIcon className="h-4 w-4 text-[var(--vh-text-subtle)]" />
+                                  )}
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-semibold text-[var(--vh-text)]">
+                                    {meta.label}
+                                  </div>
+                                  <div className="truncate text-[11px] text-[var(--vh-text-muted)]">
+                                    {assignedRecord
+                                      ? assignedRecord.name
+                                      : isEmbeddedKept
+                                      ? 'Embedded Model Map'
+                                      : isCleared
+                                      ? 'Removed'
+                                      : 'None assigned'}
+                                  </div>
+                                </div>
+
+                                {(assignedRecord || isEmbeddedKept) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleAssignTextureSlot(meta.slot, null);
+                                    }}
+                                    title={`Remove ${meta.label}`}
+                                    aria-label={`Remove ${meta.label}`}
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--vh-text-subtle)] hover:bg-red-500/15 hover:text-red-300"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Normal Scale & AO Intensity Adjustments */}
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">Normal Strength</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.normalScale.toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={3}
+                            step={0.05}
+                            value={currentMaterialConfig.normalScale}
+                            onChange={(e) =>
+                              updateTargetMaterialConfigs((prev) => ({
+                                ...cloneMaterialConfig(prev),
+                                normalScale: Number(e.target.value),
+                              }))
+                            }
+                            aria-label="Normal map scale"
+                            className="vh-slider mt-2 w-full"
+                          />
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">AO Intensity</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.aoMapIntensity.toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={2.5}
+                            step={0.05}
+                            value={currentMaterialConfig.aoMapIntensity}
+                            onChange={(e) =>
+                              updateTargetMaterialConfigs((prev) => ({
+                                ...cloneMaterialConfig(prev),
+                                aoMapIntensity: Number(e.target.value),
+                              }))
+                            }
+                            aria-label="Ambient occlusion intensity"
+                            className="vh-slider mt-2 w-full"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Private Texture Library & Android Importer */}
+                    <div className="space-y-3 lg:col-span-6">
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDraggingTexture(true);
+                        }}
+                        onDragLeave={() => setIsDraggingTexture(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setIsDraggingTexture(false);
+                          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                            void handleImportTextures(e.dataTransfer.files);
+                          }
+                        }}
+                        className={`flex flex-col gap-2.5 rounded-xl border border-dashed p-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                          isDraggingTexture
+                            ? 'border-violet-400 bg-violet-500/15'
+                            : 'border-[var(--vh-border-strong)] bg-white/[0.02]'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-[var(--vh-text)]">
+                            Import PNG, JPG / JPEG, or WebP Textures
+                          </div>
+                          <div className="text-[11px] text-[var(--vh-text-muted)]">
+                            Assigning to:{' '}
+                            <span className="font-semibold text-violet-300">
+                              {TEXTURE_MAP_SLOT_META.find((m) => m.slot === activeAssignSlot)?.label}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={importingTextures}
+                          onClick={() => textureFileInputRef.current?.click()}
+                          className="accent-glow-btn flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-60"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>{importingTextures ? 'Importing…' : 'Choose Image'}</span>
+                        </button>
+                      </div>
+
+                      {studioState.textures.length === 0 ? (
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.015] px-4 py-8 text-center text-xs text-[var(--vh-text-muted)]">
+                          No local textures imported yet. Import PNG, JPG, or WebP images from your device to assign them to PBR slots.
+                        </div>
+                      ) : (
+                        <div className="grid max-h-[280px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                          {studioState.textures.map((tex) => {
+                            const isAssignedToActive =
+                              currentMaterialConfig.maps[activeAssignSlot] === tex.id;
+                            const thumb = textureUrls[tex.id];
+                            return (
+                              <div
+                                key={tex.id}
+                                className={`flex items-center gap-2.5 rounded-xl border p-2 transition-colors ${
+                                  isAssignedToActive
+                                    ? 'border-violet-400/70 bg-violet-500/15'
+                                    : 'border-[var(--vh-border)] bg-white/[0.02]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleAssignTextureSlot(activeAssignSlot, tex.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                                >
+                                  <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-white/15 bg-[#080510]">
+                                    {thumb && (
+                                      <img
+                                        src={thumb}
+                                        alt={tex.name}
+                                        className="h-full w-full object-cover"
+                                      />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-xs font-semibold text-[var(--vh-text)]">
+                                      {tex.name}
+                                    </div>
+                                    <div className="truncate font-mono text-[10px] text-[var(--vh-text-subtle)] tabular-nums">
+                                      {tex.width}×{tex.height} · {formatBytes(tex.size)}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReplaceTextureId(tex.id);
+                                      replaceTextureInputRef.current?.click();
+                                    }}
+                                    title="Replace image"
+                                    aria-label={`Replace ${tex.name}`}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--vh-text-subtle)] hover:bg-white/10 hover:text-white"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteTexture(tex)}
+                                    title="Delete texture"
+                                    aria-label={`Delete ${tex.name}`}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--vh-text-subtle)] hover:bg-red-500/15 hover:text-red-300"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB C: UV TEXTURE CONTROLS & HONEST UV LAYOUT PREVIEW */}
+                {activeControlTab === 'uv' && (
+                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                    <div className="space-y-3 lg:col-span-7">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-[var(--vh-text-subtle)]">
+                          UV Transform, Wrapping &amp; Filtering
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setUvLockAspect((v) => !v)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                              uvLockAspect
+                                ? 'border-violet-400/60 bg-violet-500/15 text-violet-200'
+                                : 'border-[var(--vh-border)] text-[var(--vh-text-muted)]'
+                            }`}
+                          >
+                            {uvLockAspect ? 'Uniform Scale: ON' : 'Uniform Scale: OFF'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateUv({ ...DEFAULT_UV_CONFIG })}
+                            className="rounded-lg border border-[var(--vh-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--vh-text-muted)] hover:text-white"
+                          >
+                            Reset UV
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">UV Scale U</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.uv.scaleX.toFixed(2)}×
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={10}
+                            step={0.05}
+                            value={currentMaterialConfig.uv.scaleX}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              handleUpdateUv(
+                                uvLockAspect ? { scaleX: val, scaleY: val } : { scaleX: val }
+                              );
+                            }}
+                            aria-label="UV scale X"
+                            className="vh-slider mt-2 w-full"
+                          />
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">UV Scale V</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.uv.scaleY.toFixed(2)}×
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={10}
+                            step={0.05}
+                            value={currentMaterialConfig.uv.scaleY}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              handleUpdateUv(
+                                uvLockAspect ? { scaleX: val, scaleY: val } : { scaleY: val }
+                              );
+                            }}
+                            aria-label="UV scale Y"
+                            className="vh-slider mt-2 w-full"
+                          />
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">UV Offset U</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.uv.offsetX.toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.02}
+                            value={currentMaterialConfig.uv.offsetX}
+                            onChange={(e) => handleUpdateUv({ offsetX: Number(e.target.value) })}
+                            aria-label="UV offset X"
+                            className="vh-slider mt-2 w-full"
+                          />
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">UV Offset V</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.uv.offsetY.toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.02}
+                            value={currentMaterialConfig.uv.offsetY}
+                            onChange={(e) => handleUpdateUv({ offsetY: Number(e.target.value) })}
+                            aria-label="UV offset V"
+                            className="vh-slider mt-2 w-full"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--vh-text-muted)]">Rotation</span>
+                            <span className="font-mono text-violet-300 tabular-nums">
+                              {currentMaterialConfig.uv.rotationDeg}°
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={currentMaterialConfig.uv.rotationDeg}
+                            onChange={(e) =>
+                              handleUpdateUv({ rotationDeg: Number(e.target.value) })
+                            }
+                            aria-label="UV rotation"
+                            className="vh-slider mt-2.5 w-full"
+                          />
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <label className="block text-[11px] font-medium text-[var(--vh-text-muted)]">
+                            Wrap Mode (S / T)
+                          </label>
+                          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                            <select
+                              value={currentMaterialConfig.uv.wrapS}
+                              onChange={(e) =>
+                                handleUpdateUv({ wrapS: e.target.value as TextureWrapMode })
+                              }
+                              aria-label="Horizontal texture wrapping"
+                              className="rounded-lg border border-[var(--vh-border)] bg-[var(--vh-bg)] px-2 py-1.5 text-[11px] text-[var(--vh-text)]"
+                            >
+                              <option value="repeat">Repeat U</option>
+                              <option value="clamp">Clamp U</option>
+                              <option value="mirror">Mirror U</option>
+                            </select>
+                            <select
+                              value={currentMaterialConfig.uv.wrapT}
+                              onChange={(e) =>
+                                handleUpdateUv({ wrapT: e.target.value as TextureWrapMode })
+                              }
+                              aria-label="Vertical texture wrapping"
+                              className="rounded-lg border border-[var(--vh-border)] bg-[var(--vh-bg)] px-2 py-1.5 text-[11px] text-[var(--vh-text)]"
+                            >
+                              <option value="repeat">Repeat V</option>
+                              <option value="clamp">Clamp V</option>
+                              <option value="mirror">Mirror V</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3">
+                          <label className="block text-[11px] font-medium text-[var(--vh-text-muted)]">
+                            Texture Filtering
+                          </label>
+                          <select
+                            value={currentMaterialConfig.uv.filterMode}
+                            onChange={(e) =>
+                              handleUpdateUv({ filterMode: e.target.value as TextureFilterMode })
+                            }
+                            aria-label="Texture filtering mode"
+                            className="mt-1.5 w-full rounded-lg border border-[var(--vh-border)] bg-[var(--vh-bg)] px-2.5 py-1.5 text-xs text-[var(--vh-text)]"
+                          >
+                            <option value="linear">Linear (Smooth)</option>
+                            <option value="nearest">Nearest (Crisp / Pixel)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: UV Layout Wireframe Preview */}
+                    <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-3.5 lg:col-span-5">
+                      <div className="mb-2 text-xs font-semibold text-[var(--vh-text)]">
+                        UV Layout Preview
+                      </div>
+                      <Studio3DUvPreview
+                        hasUvs={Boolean(activeSlotInfo?.hasUvs)}
+                        uvCoverageCount={activeSlotInfo?.uvCoverageCount ?? 0}
+                        uvTriangles={activeSlotInfo?.uvTriangles ?? []}
+                        uvConfig={currentMaterialConfig.uv}
+                        texturePreviewUrl={activeAlbedoPreviewUrl}
+                        slotLabel={activeSlotInfo?.name || activeModel.name}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB D: 3D & 2D TEXTURE PAINTING WORKSPACE */}
+                {activeControlTab === 'paint' && (
+                  <Studio3DTexturePainter
+                    hasUvs={Boolean(activeSlotInfo?.hasUvs)}
+                    uvTriangles={activeSlotInfo?.uvTriangles ?? []}
+                    slotLabel={activeSlotInfo?.name || activeModel.name}
+                    paintCanvas={paintCanvasRef.current}
+                    paintBaseCanvas={paintBaseCanvasRef.current}
+                    paintActive={paintActive}
+                    paint3DMode={paint3DMode}
+                    paintRevision={paintRevision}
+                    tool={paintTool}
+                    color={paintColor}
+                    size={paintSize}
+                    opacity={paintOpacity}
+                    canUndo={canUndoPaint}
+                    canRedo={canRedoPaint}
+                    onTogglePaintActive={() => {
+                      const next = !paintActive;
+                      setPaintActive(next);
+                      if (!next) setPaint3DMode(false);
+                      setPaintRevision((r) => r + 1);
+                    }}
+                    onTogglePaint3DMode={() => setPaint3DMode((v) => !v)}
+                    onChangeTool={setPaintTool}
+                    onChangeColor={setPaintColor}
+                    onChangeSize={setPaintSize}
+                    onChangeOpacity={setPaintOpacity}
+                    onUndo={handleUndoPaint}
+                    onRedo={handleRedoPaint}
+                    onResetCanvas={() => void seedPaintCanvasFromConfig(currentMaterialConfig)}
+                    onCommitStroke={handleCommitPaintStroke}
+                    onCanvasMutated={() => setPaintRevision((r) => r + 1)}
+                    onSavePaintedTexture={() => void handleSavePaintedTexture()}
+                  />
+                )}
+
+                {/* TAB E: PRESETS, SAVED PROJECTS & GLB EXPORT */}
+                {activeControlTab === 'presets' && (
+                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                    {/* Left: Built-in + Custom Presets */}
+                    <div className="space-y-3 lg:col-span-6">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[var(--vh-text-subtle)]">
+                        Material Presets ({allPresets.length})
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={customPresetName}
+                          onChange={(e) => setCustomPresetName(e.target.value)}
+                          placeholder="Save current look as preset…"
+                          className="flex-1 rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg)] px-3 py-2 text-xs text-[var(--vh-text)] placeholder:text-[var(--vh-text-subtle)] focus:border-[var(--vh-accent)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveCustomPreset}
+                          className="accent-glow-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                        >
+                          <Bookmark className="h-3.5 w-3.5" />
+                          <span>Save Preset</span>
+                        </button>
+                      </div>
+
+                      <div className="grid max-h-[240px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                        {allPresets.map((preset) => (
+                          <div
+                            key={preset.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-2.5 hover:border-violet-400/50"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleApplyPreset(preset)}
+                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                            >
+                              <span
+                                className="h-7 w-7 shrink-0 rounded-lg border border-white/20"
+                                style={{ backgroundColor: preset.swatchColor }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-semibold text-[var(--vh-text)]">
+                                  {preset.name}
+                                </div>
+                                <div className="truncate text-[10px] text-[var(--vh-text-subtle)]">
+                                  {preset.category === 'custom' ? 'Custom Preset' : preset.description}
+                                </div>
+                              </div>
+                            </button>
+
+                            {preset.category === 'custom' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStudioState((prev) => ({
+                                    ...prev,
+                                    customPresets: prev.customPresets.filter((p) => p.id !== preset.id),
+                                  }));
+                                  onToast(`Deleted custom preset "${preset.name}"`, 'info');
+                                }}
+                                aria-label={`Delete preset ${preset.name}`}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--vh-text-subtle)] hover:bg-red-500/15 hover:text-red-300"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Right: Saved Material Projects & Binary GLB Export */}
+                    <div className="space-y-3 lg:col-span-6">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-[var(--vh-text-subtle)]">
+                          Saved Material Projects ({studioState.savedProjects.length})
+                        </div>
+                        <button
+                          type="button"
+                          disabled={exportingGlb}
+                          onClick={() => void handleExportModifiedGlb()}
+                          className="flex min-h-[34px] items-center gap-1.5 rounded-xl border border-violet-400/50 bg-violet-500/15 px-3 text-xs font-semibold text-violet-100 hover:bg-violet-500/25 disabled:opacity-50"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>{exportingGlb ? 'Exporting…' : 'Export Modified .GLB'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={projectNameInput}
+                          onChange={(e) => setProjectNameInput(e.target.value)}
+                          placeholder={`Project name (default: ${activeModel.name} Setup)`}
+                          className="flex-1 rounded-xl border border-[var(--vh-border)] bg-[var(--vh-bg)] px-3 py-2 text-xs text-[var(--vh-text)] placeholder:text-[var(--vh-text-subtle)] focus:border-[var(--vh-accent)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveMaterialProject}
+                          className="accent-glow-btn flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          <span>Save Project</span>
+                        </button>
+                      </div>
+
+                      {studioState.savedProjects.length === 0 ? (
+                        <div className="rounded-xl border border-[var(--vh-border)] bg-white/[0.015] px-4 py-8 text-center text-xs text-[var(--vh-text-muted)]">
+                          Save material &amp; texture setups to switch looks instantly across sessions.
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
+                          {studioState.savedProjects.map((proj) => (
+                            <div
+                              key={proj.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--vh-border)] bg-white/[0.02] p-2.5"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-semibold text-[var(--vh-text)]">
+                                  {proj.name}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--vh-text-subtle)]">
+                                  {proj.modelName} · {Object.keys(proj.slotConfigs).length} material slots
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleLoadMaterialProject(proj)}
+                                  className="min-h-[34px] rounded-lg border border-violet-400/50 bg-violet-500/15 px-2.5 text-xs font-semibold text-violet-100 hover:bg-violet-500/25"
+                                >
+                                  Load
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStudioState((prev) => ({
+                                      ...prev,
+                                      savedProjects: prev.savedProjects.filter((p) => p.id !== proj.id),
+                                    }));
+                                    onToast(`Deleted project "${proj.name}"`, 'info');
+                                  }}
+                                  aria-label={`Delete project ${proj.name}`}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--vh-text-subtle)] hover:bg-red-500/15 hover:text-red-300"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* TAB 1: ANIMATION VIEWER */}
                 {activeControlTab === 'animation' && (
                   <div className="space-y-4">

@@ -427,6 +427,89 @@ export interface StudioModelStats {
   generator?: string;
 }
 
+export type TextureMapSlot =
+  | 'map'
+  | 'normalMap'
+  | 'roughnessMap'
+  | 'metalnessMap'
+  | 'aoMap'
+  | 'emissiveMap';
+
+export type TextureWrapMode = 'repeat' | 'clamp' | 'mirror';
+export type TextureFilterMode = 'linear' | 'nearest';
+
+export interface StudioTextureRecord {
+  id: string;
+  name: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  width: number;
+  height: number;
+  createdAt: string;
+  source: 'import' | 'painted';
+}
+
+export interface StudioUvConfig {
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+  rotationDeg: number;
+  wrapS: TextureWrapMode;
+  wrapT: TextureWrapMode;
+  filterMode: TextureFilterMode;
+}
+
+export interface StudioMaterialConfig {
+  baseColor: string;
+  metalness: number;
+  roughness: number;
+  opacity: number;
+  transparent: boolean;
+  alphaTest: number;
+  emissiveColor: string;
+  emissiveIntensity: number;
+  doubleSided: boolean;
+  normalScale: number;
+  aoMapIntensity: number;
+  maps: Partial<Record<TextureMapSlot, string | null>>;
+  uv: StudioUvConfig;
+  paintedTextureId?: string | null;
+}
+
+export interface StudioDiscoveredMaterialSlot {
+  key: string;
+  name: string;
+  meshNames: string[];
+  meshCount: number;
+  hasUvs: boolean;
+  uvCoverageCount: number;
+  uvTriangles: number[];
+  defaults: StudioMaterialConfig;
+  embeddedSlots: TextureMapSlot[];
+}
+
+export interface StudioMaterialPreset {
+  id: string;
+  name: string;
+  category: 'builtin' | 'custom';
+  description: string;
+  swatchColor: string;
+  config: Partial<Omit<StudioMaterialConfig, 'maps' | 'uv' | 'paintedTextureId'>>;
+}
+
+export interface StudioMaterialProject {
+  id: string;
+  name: string;
+  modelId: string;
+  modelName: string;
+  slotConfigs: Record<string, StudioMaterialConfig>;
+  activeSlotKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PersistedStudio3DState {
   selectedModelId: string;
   environmentPreset: StudioEnvironmentPreset;
@@ -438,6 +521,10 @@ export interface PersistedStudio3DState {
   customModels: StudioModelRecord[];
   builtinFavorites: string[];
   builtinNotes: Record<string, string>;
+  textures: StudioTextureRecord[];
+  customPresets: StudioMaterialPreset[];
+  savedProjects: StudioMaterialProject[];
 }
+
 
 

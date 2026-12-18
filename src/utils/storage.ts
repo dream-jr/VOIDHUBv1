@@ -19,7 +19,10 @@ import type {
   ScriptCategory,
   ScriptVersion,
   StudioEnvironmentPreset,
+  StudioMaterialPreset,
+  StudioMaterialProject,
   StudioModelRecord,
+  StudioTextureRecord,
   VoidHubSettings,
 } from '../types/voidhub';
 
@@ -1061,6 +1064,9 @@ export const DEFAULT_STUDIO_3D_STATE: PersistedStudio3DState = {
   customModels: [],
   builtinFavorites: [BUILTIN_STUDIO_MODELS[0].id, BUILTIN_STUDIO_MODELS[2].id],
   builtinNotes: {},
+  textures: [],
+  customPresets: [],
+  savedProjects: [],
 };
 
 export function loadStudio3DStateFromLocal(): PersistedStudio3DState {
@@ -1117,6 +1123,30 @@ export function loadStudio3DStateFromLocal(): PersistedStudio3DState {
       parsed.builtinNotes && typeof parsed.builtinNotes === 'object' && !Array.isArray(parsed.builtinNotes)
         ? (parsed.builtinNotes as Record<string, string>)
         : {},
+    textures: Array.isArray(parsed.textures)
+      ? parsed.textures.filter(
+          (t): t is StudioTextureRecord =>
+            Boolean(t && typeof t.id === 'string' && typeof t.name === 'string')
+        )
+      : [],
+    customPresets: Array.isArray(parsed.customPresets)
+      ? parsed.customPresets.filter(
+          (p): p is StudioMaterialPreset =>
+            Boolean(p && typeof p.id === 'string' && typeof p.name === 'string' && p.config)
+        )
+      : [],
+    savedProjects: Array.isArray(parsed.savedProjects)
+      ? parsed.savedProjects.filter(
+          (proj): proj is StudioMaterialProject =>
+            Boolean(
+              proj &&
+                typeof proj.id === 'string' &&
+                typeof proj.modelId === 'string' &&
+                proj.slotConfigs &&
+                typeof proj.slotConfigs === 'object'
+            )
+        )
+      : [],
   };
 }
 
