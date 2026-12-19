@@ -137,7 +137,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </span>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Main navigation">
+        <nav className="vh-nav-3d-rail flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Main navigation">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activePage === item.id;
@@ -146,14 +146,20 @@ export const Layout: React.FC<LayoutProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectNav(item.id)}
-                className={`flex min-h-[42px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`vh-nav-item-3d flex min-h-[42px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-sm font-medium whitespace-nowrap ${
                   active
-                    ? 'bg-[var(--vh-accent)]/16 text-[var(--vh-text)] border border-[var(--vh-border-strong)]'
-                    : 'text-[var(--vh-text-muted)] border border-transparent hover:bg-white/5 hover:text-[var(--vh-text)]'
+                    ? 'vh-nav-item-3d-active bg-[var(--vh-accent)]/18 text-[var(--vh-text)] border border-[var(--vh-border-strong)]'
+                    : 'text-[var(--vh-text-muted)] border border-transparent hover:bg-white/[0.06] hover:border-[var(--vh-border)] hover:text-[var(--vh-text)]'
                 }`}
               >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-[var(--vh-accent)] shadow-[0_0_12px_var(--vh-accent)]"
+                  />
+                )}
                 <span className="flex items-center gap-3 truncate">
-                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-violet-400' : ''}`} />
+                  <Icon className={`h-4 w-4 shrink-0 transition-transform duration-200 ${active ? 'scale-110 text-violet-400' : ''}`} />
                   <span className="truncate">{item.label}</span>
                 </span>
                 {typeof item.count === 'number' ? (
@@ -214,7 +220,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+            <nav className="vh-nav-3d-rail flex-1 space-y-1 overflow-y-auto p-3">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activePage === item.id;
@@ -223,12 +229,18 @@ export const Layout: React.FC<LayoutProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectNav(item.id)}
-                    className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                    className={`vh-nav-item-3d flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium ${
                       active
-                        ? 'bg-[var(--vh-accent)]/18 text-[var(--vh-text)] border border-[var(--vh-border-strong)]'
+                        ? 'vh-nav-item-3d-active bg-[var(--vh-accent)]/18 text-[var(--vh-text)] border border-[var(--vh-border-strong)]'
                         : 'text-[var(--vh-text-muted)] hover:bg-white/5 hover:text-[var(--vh-text)]'
                     }`}
                   >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-[var(--vh-accent)] shadow-[0_0_12px_var(--vh-accent)]"
+                      />
+                    )}
                     <span className="flex items-center gap-3">
                       <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-violet-400' : ''}`} />
                       <span>{item.label}</span>

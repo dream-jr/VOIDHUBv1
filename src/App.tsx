@@ -1282,6 +1282,17 @@ export default function App() {
             lastSync={lastSync}
             cloudUserEmail={cloudUser?.email ?? null}
             isSupabaseConfigured={isSupabaseConfigured}
+            theme={settings.theme}
+            onChangeTheme={(nextTheme) => {
+              setSettings((prev) => ({ ...prev, theme: nextTheme }));
+              if (cloudUser && isSupabaseConfigured) {
+                saveUserProfile(cloudUser.id, {
+                  displayName: profile.displayName,
+                  bio: profile.bio,
+                  preferredTheme: nextTheme,
+                }).catch(() => {});
+              }
+            }}
             onNavigate={setActivePage}
             onOpenEditor={(id) => {
               setActiveScriptId(id);

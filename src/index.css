@@ -236,3 +236,66 @@
   cursor: pointer;
 }
 
+/* Interactive 3D Dashboard cards & navigation */
+.vh-3d-stage {
+  perspective: 1200px;
+}
+
+.vh-3d-card {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+@keyframes vhFloatGentle {
+  0%, 100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -4px;
+  }
+}
+
+.vh-3d-float {
+  animation: vhFloatGentle 5.6s ease-in-out infinite;
+}
+
+.vh-nav-3d-rail {
+  perspective: 900px;
+}
+
+.vh-nav-item-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 180ms ease,
+              border-color 180ms ease,
+              box-shadow 200ms ease,
+              color 180ms ease;
+}
+
+.vh-nav-item-3d:hover {
+  transform: translateX(4px) rotateY(-5deg) translateZ(6px);
+}
+
+.vh-nav-item-3d:active {
+  transform: translateX(2px) scale(0.985);
+}
+
+.vh-nav-item-3d-active {
+  box-shadow: 0 6px 20px -10px var(--vh-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transform: translateX(3px) translateZ(8px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vh-3d-card,
+  .vh-3d-float,
+  .vh-nav-item-3d,
+  .vh-nav-item-3d:hover,
+  .vh-nav-item-3d-active {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
