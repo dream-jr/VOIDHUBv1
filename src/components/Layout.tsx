@@ -6,6 +6,7 @@ import {
   CheckCheck,
   Code2,
   FileCode2,
+  Gamepad2,
   Globe,
   History,
   LayoutDashboard,
@@ -111,6 +112,7 @@ export const Layout: React.FC<LayoutProps> = ({
     { id: 'music', label: 'Music Player', icon: Music2 },
     { id: 'chill', label: 'Chill Mode', icon: MoonStar },
     { id: 'studio3d', label: '3D Studio', icon: Box },
+    { id: 'run', label: 'VOIDHUB Run', icon: Gamepad2 },
     { id: 'profile', label: 'User Profile', icon: User },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];

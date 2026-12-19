@@ -10,6 +10,7 @@ export type PageId =
   | 'music'
   | 'chill'
   | 'studio3d'
+  | 'run'
   | 'profile'
   | 'settings';
 

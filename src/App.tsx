@@ -91,6 +91,7 @@ import { AchievementsPage } from './pages/AchievementsPage';
 import { MusicPage } from './pages/MusicPage';
 import { ChillModePage } from './pages/ChillModePage';
 import { Studio3DPage } from './pages/Studio3DPage';
+import { VoidHubRunPage } from './pages/VoidHubRunPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -1544,6 +1545,10 @@ export default function App() {
         {activePage === 'chill' && <ChillModePage onNavigate={setActivePage} />}
 
         {activePage === 'studio3d' && <Studio3DPage onToast={pushToast} />}
+
+        {activePage === 'run' && (
+          <VoidHubRunPage cloudUserId={cloudUser?.id ?? null} onToast={pushToast} />
+        )}
 
         {activePage === 'profile' && (
           <ProfilePage
